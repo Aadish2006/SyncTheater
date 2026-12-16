@@ -1,0 +1,1 @@
+{"root":["./src/app.tsx","./src/main.tsx","./src/core/engine.ts","./src/core/livecapture.ts","./src/core/sync.ts","./src/core/transport.ts","./src/core/webrtcguest.ts","./src/core/webrtchost.ts","./src/core/websockettransport.ts","./src/core/usesyncnode.ts","./src/pages/guestpage.tsx","./src/pages/hostpage.tsx","./vite.config.ts"],"version":"5.9.3"}

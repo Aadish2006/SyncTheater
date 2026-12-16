@@ -1,0 +1,210 @@
+# SyncTheater — Progress Log
+
+Every completed step or milestone is recorded here immediately after completion.
+
+---
+
+### [Step 0] - Project Brief, Roadmap & Phase 0 Plan (2026-12-16 14:00)
+- **Goal:** Establish project tracking infrastructure (`ROADMAP.md` and `PROGRESS_LOG.md`) and define the Phase 0 monorepo architecture and implementation plan before scaffolding any code.
+- **Files Created/Modified:**
+  - `ROADMAP.md`
+  - `PROGRESS_LOG.md`
+- **Key Technical Decisions:**
+  - Adopted a strict plan-first workflow so architectural context (separated control/audio planes, NTP-style median clock sync, Web Audio scheduling, and modular post-MVP extension points) stays intact across every phase.
+  - Proposed an npm workspaces monorepo (`shared/`, `server/`, `client/`) so WebSocket message schemas and timing constants are shared cleanly with zero runtime overhead.
+- **How to Verify:** Inspect `ROADMAP.md` and `PROGRESS_LOG.md` in the project root to confirm the phased plan and tracking format match requirements.
+- **Next Up:** Await user approval of the Phase 0 folder structure and implementation plan, then scaffold Phase 0 (`shared/`, `server/`, `client/`, LAN IP detection, and Host QR view).
+
+### [Step 1] - Roadmap & Architecture Update (Laptop Host-as-a-Server + Android Host Future Track) (2026-12-16 14:14)
+- **Goal:** Incorporate the "Host-as-a-Server" Laptop Host vision (including Phase 5 native OS capture + Opus encoding), transport-agnostic modularity rules, and the post-laptop Android Host expansion track (Phase 6+) into `ROADMAP.md` without skipping ahead of Phase 0.
+- **Files Created/Modified:**
+  - `ROADMAP.md`
+  - `PROGRESS_LOG.md`
+- **Key Technical Decisions:**
+  - Formalized the **Host-as-a-Node Rule** so the host laptop mutes direct OS playback during live streaming and plays through the exact same delayed sync buffer as guests to eliminate room echo.
+  - Promoted native OS audio capture (macOS Core Audio Process Tap / Windows WASAPI Loopback) + Opus (~128kbps) compression to **Phase 5** as the final milestone of the Laptop Host track.
+  - Added **Phase 6+: Android Host Expansion** (Path A: Pure Web via cloud signaling + WebRTC DataChannels; Path B: Hybrid Native Kotlin/Ktor host with `AudioPlaybackCapture`) and locked in the rule to keep `Engine.ts` and `Sync.ts` decoupled from WebSocket/HTTP transport so 100% of guest playback/sync logic is reusable later.
+- **How to Verify:** Read `ROADMAP.md` (Sections 1, 2, 4, 5, and 6) and `PROGRESS_LOG.md` to confirm all rules, phases, and future tracks are accurately captured.
+- **Next Up:** Resume **Phase 0** — awaiting user approval of the proposed Phase 0 folder structure (`shared/`, `server/`, `client/`) and implementation plan before scaffolding any files.
+
+### [Step 2] - Phase 0 Implementation: Monorepo, LAN IP Auto-Detection & Host QR Console (2026-12-16 14:28)
+- **Goal:** Scaffold the npm workspaces monorepo (`shared/`, `server/`, `client/`), auto-detect the host's LAN IPv4 address via Node `os`, expose it to the Host UI for QR code generation, and verify end-to-end HTTP + WebSocket reachability from a Guest page.
+- **Files Created/Modified:**
+  - `.gitignore`
+  - `package.json`
+  - `tsconfig.base.json`
+  - `shared/package.json`
+  - `shared/tsconfig.json`
+  - `shared/src/index.ts`
+  - `server/package.json`
+  - `server/tsconfig.json`
+  - `server/src/network.ts`
+  - `server/src/index.ts`
+  - `client/package.json`
+  - `client/tsconfig.json`
+  - `client/vite.config.ts`
+  - `client/index.html`
+  - `client/src/index.css`
+  - `client/src/main.tsx`
+  - `client/src/App.tsx`
+  - `client/src/pages/HostPage.tsx`
+  - `client/src/pages/GuestPage.tsx`
+  - `ROADMAP.md`
+  - `PROGRESS_LOG.md`
+- **Key Technical Decisions:**
+  - Configured Vite (`--host 0.0.0.0 --port 5173`) to proxy `/api` and `/ws` to Express (`localhost:3001`) so mobile guests connect to a single host/port with zero CORS issues during development, while production Express serves `client/dist` directly on a single port.
+  - Built interface scoring in `server/src/network.ts` to prefer physical Wi-Fi/Ethernet interfaces (`en0`, `en1`, `wlan*`, `eth*`) and RFC1918 private IPs while deprioritizing virtual/VPN interfaces (`utun*`, `bridge*`, `awdl*`, etc.), with a `HOST_IP` override and UI selector.
+  - Mounted raw `ws` directly onto the Node `http.Server` at `/ws` so Phase 1 clock-sync pings inherit minimal framing overhead.
+- **How to Verify:**
+  - Run `npm run typecheck && npm run build` (must exit 0).
+  - Run `npm run dev`, open `http://localhost:5173` on the laptop, and scan the QR code from a phone on the same Wi-Fi/hotspot to confirm `/guest` shows both `HTTP API (/api/health): OK` and `WebSocket (/ws): OK`.
+- **Next Up:** Wait for user confirmation after testing Phase 0 on laptop + phone, then plan and implement **Phase 1: The Metronome Sync Test**.
+
+### [Step 3] - Phase 1 Implementation: NTP Clock Sync Engine & Metronome Beep Test (2026-12-16 14:36)
+- **Goal:** Build the WebSocket `SYNC_PING`/`SYNC_PONG` clock offset engine (15-ping burst, top 30% RTT outlier trim, median offset), a transport-agnostic Web Audio scheduler (`Engine.ts`), and the Host/Guest UI for the +600ms 1-second OscillatorNode beep test.
+- **Files Created/Modified:**
+  - `shared/src/index.ts`
+  - `server/src/index.ts`
+  - `client/src/core/Transport.ts`
+  - `client/src/core/WebSocketTransport.ts`
+  - `client/src/core/Sync.ts`
+  - `client/src/core/Engine.ts`
+  - `client/src/core/useSyncNode.ts`
+  - `client/src/pages/HostPage.tsx`
+  - `client/src/pages/GuestPage.tsx`
+  - `ROADMAP.md`
+  - `PROGRESS_LOG.md`
+- **Key Technical Decisions:**
+  - Enforced the **Future-Proofing Rule**: `Sync.ts` (`ClockSyncEngine`) and `Engine.ts` (`AudioEngine`) have zero direct WebSocket or HTTP dependencies; all network I/O goes through `SyncTransport` (`Transport.ts`), allowing full reuse when WebRTC DataChannels are added in Phase 6+.
+  - Used `performance.now()` on both server and clients for monotonic, sub-millisecond timing immune to OS wall-clock jumps, and had the server stamp `targetServerTime = performance.now() + 600` on `TRIGGER_BEEP` before broadcasting `PLAY_BEEP` to both Host and Guests (Host-as-a-Node).
+  - Included a 1-sample silent buffer in `AudioEngine.unlock()` inside the user tap gesture so mobile Safari/Chrome reliably unlock `AudioContext`, and wrapped `navigator.wakeLock.request('screen')` safely so HTTP LAN sessions degrade gracefully without breaking audio.
+- **How to Verify:**
+  - Automated: `npm run typecheck && npm run build` passes; `computeMedianOffset` outlier test and WS `SYNC_PING`/`SYNC_PONG` + `PLAY_BEEP` broadcast check pass.
+  - Physical Acoustic Test: Run `npm run dev`, open `http://localhost:5173` on laptop, scan QR code on phone, tap **Tap to Join & Unlock Audio** on phone, then click **Trigger 1s Sync Beep** on laptop. Laptop and phone should emit a single clean 1-second 880 Hz beep with zero echo.
+- **Next Up:** Wait for user confirmation of the acoustic laptop + phone Metronome Beep test before planning and starting **Phase 2: Synchronized File Playback**.
+
+### [Step 4] - Phase 1 Latency Fix: Hardware Latency Compensation, Keep-Alive HAL & Manual Fine-Tune (2026-12-16 15:48)
+- **Goal:** Eliminate the audible echo/delay observed between laptop and phone during Phase 1 testing.
+- **Files Created/Modified:**
+  - `client/src/core/Sync.ts`
+  - `client/src/core/Engine.ts`
+  - `client/src/core/useSyncNode.ts`
+  - `client/src/pages/GuestPage.tsx`
+  - `client/src/pages/HostPage.tsx`
+  - `PROGRESS_LOG.md`
+- **Key Technical Decisions:**
+  - Subtracted browser-reported `outputLatency` (or `baseLatency` fallback) inside `AudioEngine.scheduleBeep()` so OS audio mixer/DAC buffering on Android/macOS does not push playback late relative to `audioCtx.currentTime`.
+  - Added a silent `ConstantSourceNode` keep-alive loop on `AudioEngine.unlock()` so mobile OS audio hardware stays warm instead of cold-starting with 50–150 ms delay on every beep.
+  - Added 2 uncounted Wi-Fi warmup pings in `ClockSyncEngine.startBurst()` before the 15 measured pings to wake mobile Wi-Fi radios out of power-save mode before sampling RTT.
+  - Added a `-150 ms` to `+150 ms` persistent fine-tune slider on the Guest UI and a **Start 1 Hz Pulse Loop** button on the Host UI so any remaining unmeasured speaker/Bluetooth hardware delay can be dialed to zero echo by ear.
+- **How to Verify:**
+  - Run `npm run typecheck && npm run build` (must exit 0).
+  - Run `npm run dev` (or reload pages), tap **Tap to Join & Unlock Audio** on the phone (check that Host table shows `Ready` for Guest), click **Start 1 Hz Pulse Loop** on the laptop, and slide the phone's **Speaker Delay Fine-Tune** slider until laptop and phone click as one crisp sound, then verify **Trigger 1s Sync Beep** plays with zero echo.
+- **Next Up:** Wait for user confirmation of zero-echo sync on laptop + phone before starting **Phase 2: Synchronized File Playback**.
+
+### [Step 5] - Phase 2 Implementation: Synchronized File Playback, HTTP Audio Plane & Continuous Drift Correction (2026-12-16 18:43)
+- **Goal:** Enable MP3/WAV upload on the Host, local HTTP track distribution, full-buffer `decodeAudioData` decoding, synchronized `PLAY`/`PAUSE`/`SEEK`/`STOP` commands, and 5-second background drift correction via `playbackRate` nudging.
+- **Files Created/Modified:**
+  - `shared/src/index.ts`
+  - `server/src/tracks.ts`
+  - `server/src/index.ts`
+  - `client/src/core/Sync.ts`
+  - `client/src/core/Engine.ts`
+  - `client/src/core/useSyncNode.ts`
+  - `client/src/pages/HostPage.tsx`
+  - `client/src/pages/GuestPage.tsx`
+  - `ROADMAP.md`
+  - `PROGRESS_LOG.md`
+- **Key Technical Decisions:**
+  - Separated the Audio Plane (`POST /api/tracks` + `GET /api/tracks/:id` via `express.raw` + temp disk `TrackStore` + `res.sendFile` Range support) from the WebSocket Control Plane (`TRACK_READY`, `CLIENT_LOADED`, `PLAYBACK_COMMAND`) so large audio transfers never block timing-critical `SYNC_PING`/`SYNC_PONG` frames.
+  - Kept `Engine.ts` decoupled from `fetch`/HTTP by accepting raw `ArrayBuffer` bytes in `loadTrackBuffer()` while `useSyncNode.ts` handles the HTTP download.
+  - Integrated exact track playback position over `AudioContext.currentTime` and implemented `computeDriftDecision()` (`< 5 ms` ignore, `5–30 ms` smooth `playbackRate` nudge in `[0.995, 1.005]`, `> 30 ms` hard reschedule) triggered every 5 seconds alongside a background `ClockSyncEngine` burst (with EMA smoothing for small jitter).
+  - Kept `leadTimeMs = 600` on `HOST_PLAY` and `HOST_SEEK` so devices with high hardware latency + manual offset (`e.g. 128 ms + 128 ms`) still schedule cleanly in the future, and added late-join/late-unlock catch-up.
+- **How to Verify:**
+  - Automated: `npm run typecheck && npm run build` passes; `computeDriftDecision` unit checks and end-to-end upload/download/`PLAY`/`SEEK`/`PAUSE`/`STOP` integration test pass.
+  - Local Device Test: Run `npm run dev`, join from your phone, upload an MP3/WAV on the Host Console, wait for both devices to show `Decoded`, then test **Play Synced**, **Pause All**, **Stop**, and dragging the seek bar across laptop + phone.
+- **Next Up:** Wait for user confirmation after testing Phase 2 on laptop + phone before planning and starting **Phase 3: Spatial Home Theater Mode (Channel Splitting & EQ)**.
+
+### [Step 6] - Phase 3 Implementation: Spatial Home Theater Mode (Channel Splitting, Per-Device Volume & HPF EQ) (2026-12-16 19:12)
+- **Goal:** Add Web Audio spatial channel routing (`ChannelSplitterNode -> GainNode -> ChannelMergerNode -> Master GainNode -> BiquadFilterNode -> Destination`) and a Host room-control dashboard for assigning speaker roles, volumes, and phone bass-cut filters in real time.
+- **Files Created/Modified:**
+  - `shared/src/index.ts`
+  - `server/src/index.ts`
+  - `client/src/core/Engine.ts`
+  - `client/src/core/useSyncNode.ts`
+  - `client/src/pages/HostPage.tsx`
+  - `client/src/pages/GuestPage.tsx`
+  - `ROADMAP.md`
+  - `PROGRESS_LOG.md`
+- **Key Technical Decisions:**
+  - Built a persistent click-free stereo routing graph inside `AudioEngine.ensureSpatialGraph()` with an explicit 2-channel input `GainNode` (so mono tracks cleanly up-mix to L+R), `ChannelSplitterNode(2)`, 4 cross-routing `GainNode`s (`setTargetAtTime` for smooth real-time switching across `FULL`, `LEFT`, `RIGHT`, `REAR-LEFT`, `REAR-RIGHT`), `ChannelMergerNode(2)` (preserving true stereo in `FULL` mode), `masterGain`, and a `BiquadFilterNode` switching between unity `lowshelf` (0 dB flat bypass) and `highpass` (`220 Hz`, `Q = 0.707`) for phone speakers.
+  - Added `HOST_SET_DEVICE_CONFIG` and `DEVICE_CONFIG` messages in `shared/` and `server/` so Host dashboard adjustments apply immediately to any connected device without restarting playback.
+- **How to Verify:**
+  - Automated: `npm run typecheck && npm run build` passes; `getChannelMixGains` matrix checks and WebSocket `HOST_SET_DEVICE_CONFIG` -> `DEVICE_CONFIG` integration check pass.
+  - Local Device Test: Run `npm run dev`, play a stereo MP3/WAV across laptop + phone, change the phone's Speaker Role between `LEFT`, `RIGHT`, `REAR-LEFT`, `REAR-RIGHT`, and `FULL`, adjust its Volume slider, and toggle `HPF 220Hz On` vs `Full Bass` to hear bass distortion drop cleanly on the phone speaker.
+- **Next Up:** Wait for user confirmation after testing Phase 3 on laptop + phone before planning and starting **Phase 4: Live Audio Streaming (YouTube / Netflix / Spotify Web)**.
+
+### [Step 7] - Phase 4 Implementation: Live Tab/System Audio Streaming (AudioWorklet + Binary WS Ring Buffer) (2026-12-16 21:13)
+- **Goal:** Capture live browser tab/system audio via `getDisplayMedia()`, slice into 30 ms Int16 PCM binary frames stamped with future `targetServerTimeMs`, relay over raw WebSockets to all nodes (Host-as-a-Node included), and play through a synchronized ring buffer routed into the Phase 3 spatial graph.
+- **Files Created/Modified:**
+  - `shared/package.json`
+  - `shared/src/liveFrame.ts`
+  - `shared/src/index.ts`
+  - `server/src/index.ts`
+  - `client/public/worklets/live-capture-processor.js`
+  - `client/public/worklets/live-player-processor.js`
+  - `client/src/core/Transport.ts`
+  - `client/src/core/WebSocketTransport.ts`
+  - `client/src/core/LiveCapture.ts`
+  - `client/src/core/Engine.ts`
+  - `client/src/core/useSyncNode.ts`
+  - `client/src/pages/HostPage.tsx`
+  - `client/src/pages/GuestPage.tsx`
+  - `ROADMAP.md`
+  - `PROGRESS_LOG.md`
+- **Key Technical Decisions:**
+  - Used a compact 24-byte binary header (`STL1` magic, `sampleRate`, `channels`, `frameCount`, `Float64 targetServerTimeMs`, `seq`) + interleaved `Int16` PCM (halving Wi-Fi bandwidth vs `Float32` until Phase 5 adds Opus compression).
+  - Enforced the **Host-as-a-Node Rule**: `getDisplayMedia` requests `suppressLocalAudioPlayback: true` to mute direct tab output while the Host's own `AudioEngine` receives and plays the exact same delayed binary stream as Guests.
+  - Made live lead time configurable (`150–550 ms`, default `350 ms`) so devices with high hardware + manual offset (`e.g. 128 ms + 128 ms = 256 ms`) still have positive future ring-buffer headroom.
+  - Implemented `AudioWorklet` ring-buffer playback (`live-player-processor.js`) with sample-rate interpolation and `±12 ms` gapless stitching when `audioWorklet` is available (`localhost`/HTTPS), plus a transparent sample-scheduled `AudioBufferSourceNode` fallback for mobile browsers visiting over plain `http://` LAN IPs.
+- **How to Verify:**
+  - Automated: `npm run typecheck && npm run build` passes; `encodeLiveAudioFrame`/`decodeLiveAudioFrame` codec roundtrip and WebSocket binary relay (`HOST_LIVE_START` -> binary relay to Host & Guest -> `HOST_LIVE_STOP`) pass.
+  - Local Device Test: Open a YouTube/Spotify Web tab in Chrome/Edge on the laptop, open `http://localhost:5173` (Host) and `/guest` on your phone, click **Share Tab / System Audio**, select that tab and check **Share tab audio**, and verify laptop + phone play the live stream in sync (including Spatial Role & EQ controls).
+- **Next Up:** Wait for user confirmation after testing Phase 4 on laptop + phone before planning **Phase 5: Native System Audio Capture & Opus Encoding**.
+
+### [Step 8] - Phase 4 Echo & Mobile Jitter Fix: Continuous Mobile Ring Buffer, 500 ms Lead Time & Host Echo Auto-Mute (2026-12-16 21:33)
+- **Goal:** Eliminate both the laptop self-echo and the jittery/unclear mobile playback reported during Phase 4 live streaming tests.
+- **Files Created/Modified:**
+  - `client/public/worklets/live-capture-processor.js`
+  - `client/public/worklets/live-player-processor.js`
+  - `client/src/core/PcmRingBuffer.ts`
+  - `client/src/core/LiveCapture.ts`
+  - `client/src/core/Engine.ts`
+  - `client/src/core/useSyncNode.ts`
+  - `client/src/pages/HostPage.tsx`
+  - `PROGRESS_LOG.md`
+- **Key Technical Decisions:**
+  - Replaced the per-chunk `AudioBufferSourceNode` mobile fallback (which spawned 33 nodes/s and overlapped/stuttered on Wi-Fi arrival jitter) with a single continuous `ScriptProcessorNode(1024, 0, 2)` backed by `PcmRingBuffer` (4-second stereo ring buffer, `±25 ms` gapless stitching, 48-sample discontinuity fade, and `event.playbackTime` sample alignment).
+  - Increased slice size to 40 ms (`25 pkt/s`), raised Host timestamp re-anchor tolerance from `30 ms` to `120 ms` (preventing laptop tab UI jitter from breaking chunk cadence), slowed background sync during live mode to every 10s, and raised default live lead time to `500 ms` so phones with ~250 ms latency compensation retain ~240 ms of Wi-Fi jitter headroom.
+  - Added `displaySurface` and `suppressLocalAudioPlayback` inspection in `LiveAudioCapturer` plus a **Host Playback: Active / Muted** toggle (`setLiveMuted`); if the browser did not suppress direct audio (e.g. Screen/Window share), Host SyncTheater playback auto-mutes to prevent 0 ms + 500 ms double-audio echo or feedback loops.
+- **How to Verify:**
+  - Automated: `npm run typecheck && npm run build` passes; `PcmRingBuffer` continuity, read-once zeroing, and past-chunk drop tests pass (`PCM_RING_BUFFER_OK`).
+  - Local Device Test: Refresh laptop + phone, click **Share Tab / System Audio** on Chrome, pick a **Chrome Tab** (not Entire Screen) with **Share tab audio** checked, and listen on laptop + phone (and toggle **Host Playback: Muted** if your browser still leaks direct tab sound).
+- **Next Up:** Wait for user confirmation of clear, echo-free Phase 4 live audio before planning **Phase 5: Native System Audio Capture & Opus Encoding**.
+
+### [Step 9] - Phase 4 Pivot: P2P WebRTC MediaStream (UDP + Native 128 kbps Stereo Opus) & ICE Diagnostics (2026-12-16 22:05)
+- **Goal:** Replace raw TCP WebSocket PCM live streaming with P2P WebRTC (`RTCPeerConnection`, `iceServers: []`) for crystal-clear UDP + Opus live audio, add Host `DelayNode` (`0–350 ms`) alignment, Guest `Direct Audio Mode` fallback, and `iceConnectionState` visibility on both Host and Guest UIs while keeping Phases 0–3 intact.
+- **Files Created/Modified/Removed:**
+  - Removed: `shared/src/liveFrame.ts`, `client/src/core/PcmRingBuffer.ts`, `client/public/worklets/live-capture-processor.js`, `client/public/worklets/live-player-processor.js`
+  - Modified: `ROADMAP.md`, `PROGRESS_LOG.md`, `shared/src/index.ts`, `server/src/index.ts`, `client/src/core/Transport.ts`, `client/src/core/WebSocketTransport.ts`, `client/src/core/LiveCapture.ts`, `client/src/core/Engine.ts`, `client/src/core/useSyncNode.ts`, `client/src/pages/HostPage.tsx`, `client/src/pages/GuestPage.tsx`
+  - Created: `client/src/core/WebRtcHost.ts`, `client/src/core/WebRtcGuest.ts`
+- **Key Technical Decisions:**
+  - Replaced binary PCM relay in `server/src/index.ts` with targeted JSON WebRTC signaling (`RTC_OFFER`, `RTC_ANSWER`, `RTC_ICE_CANDIDATE`, `LIVE_STATUS`) using server-stamped `fromId` and `iceServers: []` for zero-STUN LAN P2P connections.
+  - Added `mungeOpusStereoSdp()` in `WebRtcHost.ts` and `WebRtcGuest.ts` to negotiate `stereo=1;sprop-stereo=1;maxaveragebitrate=128000;useinbandfec=1`, and automatically connect newly joined Guests mid-stream.
+  - Added `startHostLiveMonitor()` in `Engine.ts` routing the Host's own captured stream through a `DelayNode` (`0–350 ms`, default `45 ms`) + Active/Muted toggle (auto-muting if the browser failed to suppress direct playback).
+  - On Guests, attached `remoteStream` to a hidden muted `<audio playsInline autoplay>` element to wake Chromium's WebRTC decoder while routing `createMediaStreamSource(remoteStream)` through the Phase 3 Spatial Graph, plus a **Direct Audio Mode** toggle that unmutes `<audio>` directly if a mobile browser has `createMediaStreamSource` quirks.
+  - Surfaced live `iceConnectionState` (`connecting` / `connected` / `failed` + raw state) in both Host's **Connected Nodes** table and Guest UI.
+- **How to Verify:**
+  - Automated: `npm run typecheck && npm run build` passes; `mungeOpusStereoSdp`, Phase 2/3 unit checks (`computeDriftDecision`, `getChannelMixGains`), and WebRTC WS signaling relay checks pass.
+  - Local Device Test: Run `npm run dev`, open Host Console (`http://localhost:5173`) and Guest (`/guest` on phone), tap **Tap to Join & Unlock Audio** on phone, click **Share Tab / System Audio** on Chrome (picking a YouTube/Spotify Web tab with **Share tab audio** checked), verify `ICE: connected` on both Host and Guest, and dial **Host Monitor Delay (DelayNode)** (`0–350 ms`) until laptop + phone align cleanly.
+- **Next Up:** Wait for user confirmation of Phase 4 WebRTC P2P live audio across laptop + phone before planning **Phase 5: Native System Audio Capture**.
