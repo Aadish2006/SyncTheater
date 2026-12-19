@@ -1,0 +1,1 @@
+/Users/aadish/Desktop/SyncIT/native/client-android/app/src/main/cpp/CMakeLists.txt

@@ -1,0 +1,177 @@
+import CSyncProtocol
+import Foundation
+
+public enum PacketType: UInt8, Sendable {
+  case register = 0x01
+  case registerAck = 0x02
+  case heartbeat = 0x03
+  case heartbeatAck = 0x04
+  case unregister = 0x05
+  case syncPing = 0x10
+  case syncPong = 0x11
+  case testTone = 0x12
+  case audioOpus = 0x20
+  case deviceConfig = 0x30
+}
+
+public struct SyncPacket: Sendable, Equatable {
+  public var packetType: PacketType
+  public var flags: UInt16
+  public var nodeId: UInt32
+  public var seq: UInt32
+  public var timestampUs: Int64
+  public var meta: UInt16
+  public var payload: Data
+
+  public init(
+    packetType: PacketType,
+    flags: UInt16 = 0,
+    nodeId: UInt32 = 0,
+    seq: UInt32 = 0,
+    timestampUs: Int64 = 0,
+    meta: UInt16 = 0,
+    payload: Data = Data()
+  ) {
+    self.packetType = packetType
+    self.flags = flags
+    self.nodeId = nodeId
+    self.seq = seq
+    self.timestampUs = timestampUs
+    self.meta = meta
+    self.payload = payload
+  }
+}
+
+public struct RegisterAckData: Sendable, Equatable {
+  public var assignedNodeId: UInt32
+  public var heartbeatIntervalMs: UInt16
+  public var heartbeatTimeoutMs: UInt16
+
+  public init(
+    assignedNodeId: UInt32,
+    heartbeatIntervalMs: UInt16 = UInt16(SYNC_HEARTBEAT_INTERVAL_MS),
+    heartbeatTimeoutMs: UInt16 = UInt16(SYNC_HEARTBEAT_TIMEOUT_MS)
+  ) {
+    self.assignedNodeId = assignedNodeId
+    self.heartbeatIntervalMs = heartbeatIntervalMs
+    self.heartbeatTimeoutMs = heartbeatTimeoutMs
+  }
+}
+
+public enum PacketCodecError: Error, Equatable {
+  case bufferTooSmall
+  case invalidMagic
+  case unsupportedVersion
+  case unknownPacketType(UInt8)
+  case payloadTooLarge
+  case truncatedPayload
+}
+
+public enum PacketCodec {
+  public static let headerSize = Int(SYNC_HEADER_BYTES)
+  public static let maxPayloadBytes = Int(SYNC_MAX_PAYLOAD_BYTES)
+
+  public static func encode(_ packet: SyncPacket) throws -> Data {
+    guard packet.payload.count <= maxPayloadBytes else {
+      throw PacketCodecError.payloadTooLarge
+    }
+
+    var data = Data(capacity: headerSize + packet.payload.count)
+    appendLE(UInt32(SYNC_PACKET_MAGIC), to: &data)
+    data.append(UInt8(SYNC_PROTOCOL_VERSION))
+    data.append(packet.packetType.rawValue)
+    appendLE(packet.flags, to: &data)
+    appendLE(packet.nodeId, to: &data)
+    appendLE(packet.seq, to: &data)
+    appendLE(packet.timestampUs, to: &data)
+    appendLE(UInt16(packet.payload.count), to: &data)
+    appendLE(packet.meta, to: &data)
+    data.append(packet.payload)
+    return data
+  }
+
+  public static func decode(_ data: Data) throws -> SyncPacket {
+    guard data.count >= headerSize else {
+      throw PacketCodecError.bufferTooSmall
+    }
+
+    let magic: UInt32 = readLE(data, offset: 0)
+    guard magic == UInt32(SYNC_PACKET_MAGIC) else {
+      throw PacketCodecError.invalidMagic
+    }
+
+    let version = data[data.startIndex + 4]
+    guard version == UInt8(SYNC_PROTOCOL_VERSION) else {
+      throw PacketCodecError.unsupportedVersion
+    }
+
+    let rawType = data[data.startIndex + 5]
+    guard let packetType = PacketType(rawValue: rawType) else {
+      throw PacketCodecError.unknownPacketType(rawType)
+    }
+
+    let flags: UInt16 = readLE(data, offset: 6)
+    let nodeId: UInt32 = readLE(data, offset: 8)
+    let seq: UInt32 = readLE(data, offset: 12)
+    let timestampUs: Int64 = readLE(data, offset: 16)
+    let payloadLen = Int(readLE(data, offset: 24) as UInt16)
+    let meta: UInt16 = readLE(data, offset: 26)
+
+    guard payloadLen <= maxPayloadBytes else {
+      throw PacketCodecError.payloadTooLarge
+    }
+    guard data.count >= headerSize + payloadLen else {
+      throw PacketCodecError.truncatedPayload
+    }
+
+    let payloadStart = data.startIndex + headerSize
+    let payload = Data(data[payloadStart ..< (payloadStart + payloadLen)])
+
+    return SyncPacket(
+      packetType: packetType,
+      flags: flags,
+      nodeId: nodeId,
+      seq: seq,
+      timestampUs: timestampUs,
+      meta: meta,
+      payload: payload
+    )
+  }
+
+  public static func encodeRegisterAck(_ ack: RegisterAckData) -> Data {
+    var data = Data(capacity: 8)
+    appendLE(ack.assignedNodeId, to: &data)
+    appendLE(ack.heartbeatIntervalMs, to: &data)
+    appendLE(ack.heartbeatTimeoutMs, to: &data)
+    return data
+  }
+
+  public static func decodeRegisterAck(_ data: Data) throws -> RegisterAckData {
+    guard data.count >= 8 else {
+      throw PacketCodecError.truncatedPayload
+    }
+    return RegisterAckData(
+      assignedNodeId: readLE(data, offset: 0),
+      heartbeatIntervalMs: readLE(data, offset: 4),
+      heartbeatTimeoutMs: readLE(data, offset: 6)
+    )
+  }
+
+  private static func appendLE<T: FixedWidthInteger>(_ value: T, to data: inout Data) {
+    var le = value.littleEndian
+    withUnsafeBytes(of: &le) { bytes in
+      data.append(contentsOf: bytes)
+    }
+  }
+
+  private static func readLE<T: FixedWidthInteger>(_ data: Data, offset: Int) -> T {
+    var raw: T = 0
+    _ = withUnsafeMutableBytes(of: &raw) { dst in
+      data.copyBytes(
+        to: dst,
+        from: (data.startIndex + offset) ..< (data.startIndex + offset + MemoryLayout<T>.size)
+      )
+    }
+    return T(littleEndian: raw)
+  }
+}

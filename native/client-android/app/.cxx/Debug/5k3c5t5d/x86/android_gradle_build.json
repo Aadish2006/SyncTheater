@@ -1,0 +1,38 @@
+{
+  "buildFiles": [
+    "/Users/aadish/Desktop/SyncIT/native/client-android/app/src/main/cpp/CMakeLists.txt"
+  ],
+  "cleanCommandsComponents": [
+    [
+      "/Users/aadish/Library/Android/sdk/cmake/3.22.1/bin/ninja",
+      "-C",
+      "/Users/aadish/Desktop/SyncIT/native/client-android/app/.cxx/Debug/5k3c5t5d/x86",
+      "clean"
+    ]
+  ],
+  "buildTargetsCommandComponents": [
+    "/Users/aadish/Library/Android/sdk/cmake/3.22.1/bin/ninja",
+    "-C",
+    "/Users/aadish/Desktop/SyncIT/native/client-android/app/.cxx/Debug/5k3c5t5d/x86",
+    "{LIST_OF_TARGETS_TO_BUILD}"
+  ],
+  "libraries": {
+    "synctheater_native::@6890427a1f51a3e7e1df": {
+      "toolchain": "toolchain",
+      "abi": "x86",
+      "artifactName": "synctheater_native",
+      "output": "/Users/aadish/Desktop/SyncIT/native/client-android/app/build/intermediates/cxx/Debug/5k3c5t5d/obj/x86/libsynctheater_native.so",
+      "runtimeFiles": []
+    }
+  },
+  "toolchains": {
+    "toolchain": {
+      "cCompilerExecutable": "/Users/aadish/Library/Android/sdk/ndk/27.0.12077973/toolchains/llvm/prebuilt/darwin-x86_64/bin/clang.lld",
+      "cppCompilerExecutable": "/Users/aadish/Library/Android/sdk/ndk/27.0.12077973/toolchains/llvm/prebuilt/darwin-x86_64/bin/clang++.lld"
+    }
+  },
+  "cFileExtensions": [],
+  "cppFileExtensions": [
+    "cpp"
+  ]
+}

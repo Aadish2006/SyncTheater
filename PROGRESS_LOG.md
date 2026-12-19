@@ -208,3 +208,52 @@ Every completed step or milestone is recorded here immediately after completion.
   - Automated: `npm run typecheck && npm run build` passes; `mungeOpusStereoSdp`, Phase 2/3 unit checks (`computeDriftDecision`, `getChannelMixGains`), and WebRTC WS signaling relay checks pass.
   - Local Device Test: Run `npm run dev`, open Host Console (`http://localhost:5173`) and Guest (`/guest` on phone), tap **Tap to Join & Unlock Audio** on phone, click **Share Tab / System Audio** on Chrome (picking a YouTube/Spotify Web tab with **Share tab audio** checked), verify `ICE: connected` on both Host and Guest, and dial **Host Monitor Delay (DelayNode)** (`0–350 ms`) until laptop + phone align cleanly.
 - **Next Up:** Wait for user confirmation of Phase 4 WebRTC P2P live audio across laptop + phone before planning **Phase 5: Native System Audio Capture**.
+
+### [Step 10] - Strategic Pivot to Native SyncTheater (UDP Unicast + Opus + Native Audio) & Phase N0 Plan (2026-12-17 00:41)
+- **Goal:** Update `ROADMAP.md` and `PROGRESS_LOG.md` for the Native SyncTheater roadmap (Phases N0–N4) and define the Phase N0 folder structure, language/library stack, and binary UDP Unicast packet header before writing any native code.
+- **Files Created/Modified:**
+  - `ROADMAP.md`
+  - `PROGRESS_LOG.md`
+- **Key Technical Decisions:**
+  - Selected **UDP Unicast** (one-to-one packets to each registered node's `IP:port`) over Multicast so consumer Wi-Fi routers and mobile hotspots do not throttle or drop packets.
+  - Proposed **Swift (macOS 14.2+ Core Audio Process Tap)** for `native/host-mac`, **Kotlin UI + C++20 NDK + Google Oboe (`AAudio`) + `libopus`** for `native/client-android`, and a shared C header (`native/protocol/sync_packet.h`) for the 28-byte wire header (`STN1` magic, `packetType`, `flags`, `nodeId`, `seq`, `int64 timestampUs`, `payloadLen`).
+  - Preserved the completed Web MVP (`shared/`, `server/`, `client/`) untouched for reference.
+- **How to Verify:** Inspect `ROADMAP.md` and `PROGRESS_LOG.md` to confirm Phases N0–N4 and all operating rules are captured accurately.
+- **Next Up:** Await user approval of the **Phase N0** folder structure, languages/libraries, and 28-byte UDP packet header before scaffolding `native/` files.
+
+### [Step 11] - Phase N0 Implementation: Native Protocol, macOS Swift UDP Host & Android NDK Client Skeleton (2026-12-18 12:03)
+- **Goal:** Scaffold `native/protocol/`, `native/host-mac/`, `native/client-android/`, and `native/host-win/`, implement the canonical 28-byte UDP Unicast packet header (`sync_packet.h`), and build/verify the macOS Host registration, 2s heartbeat, and 6s timeout eviction engine alongside the Android C++ NDK client skeleton.
+- **Files Created/Modified:**
+  - `.gitignore`
+  - `ROADMAP.md`
+  - `PROGRESS_LOG.md`
+  - `native/protocol/sync_packet.h`
+  - `native/host-mac/Package.swift`
+  - `native/host-mac/Sources/CSyncProtocol/include/csync_protocol.h`
+  - `native/host-mac/Sources/CSyncProtocol/csync_protocol.c`
+  - `native/host-mac/Sources/SyncHostCore/MonotonicClock.swift`
+  - `native/host-mac/Sources/SyncHostCore/PacketCodec.swift`
+  - `native/host-mac/Sources/SyncHostCore/NetworkDiscovery.swift`
+  - `native/host-mac/Sources/SyncHostCore/NodeRegistry.swift`
+  - `native/host-mac/Sources/SyncHostCore/UdpHostServer.swift`
+  - `native/host-mac/Sources/SyncHostCLI/main.swift`
+  - `native/host-mac/Tests/SyncHostCoreTests/SyncHostCoreTests.swift`
+  - `native/client-android/settings.gradle.kts`
+  - `native/client-android/build.gradle.kts`
+  - `native/client-android/gradle.properties`
+  - `native/client-android/app/build.gradle.kts`
+  - `native/client-android/app/src/main/AndroidManifest.xml`
+  - `native/client-android/app/src/main/cpp/CMakeLists.txt`
+  - `native/client-android/app/src/main/cpp/sync_client.cpp`
+  - `native/client-android/app/src/main/java/com/synctheater/client/NativeSyncClient.kt`
+  - `native/client-android/app/src/main/java/com/synctheater/client/MainActivity.kt`
+  - `native/host-win/README.md`
+- **Key Technical Decisions:**
+  - Shared `native/protocol/sync_packet.h` across Swift (`CSyncProtocol` C target) and Android C++20 NDK (`CMakeLists.txt`) with compile-time `static_assert`/`_Static_assert` checks locking `SyncPacketHeader` to 28 bytes and `SyncRegisterAckPayload` to 8 bytes.
+  - Built non-blocking POSIX `SOCK_DGRAM` + `DispatchSourceRead` UDP Unicast server (`UdpHostServer`) + `NSLock`-protected `NodeRegistry` handling idempotent endpoint registration, `HEARTBEAT` / `HEARTBEAT_ACK` (2000 ms interval), `UNREGISTER`, and 6000 ms timeout eviction.
+  - Built `native/client-android` with a native C++ POSIX UDP worker thread (`sync_client.cpp`) and minimal Kotlin UI (`MainActivity.kt`) targeting `compileSdk 36` / `minSdk 26` (ready for Oboe/AAudio in Phase N1/N2 once Android NDK + CMake are installed via SDK Manager).
+- **How to Verify:**
+  - `clang -std=c11 -fsyntax-only native/protocol/sync_packet.h && clang++ -std=c++20 -x c++-header -fsyntax-only native/protocol/sync_packet.h`
+  - `swift build --package-path native/host-mac --product SyncHostCLI && swift test --package-path native/host-mac` (4/4 tests in `SyncHostCoreTests` pass).
+  - Run `swift run --package-path native/host-mac SyncHostCLI` to display the detected LAN IP:9000 and observe live `JOINED` / `HEARTBEAT` / `LEFT` / `TIMEOUT` logs.
+- **Next Up:** Wait for user confirmation after verifying `SyncHostCLI` (and optionally opening `native/client-android` in Android Studio once NDK + CMake are installed) before starting **Phase N1: UDP Clock Sync & Timed Pulse Test**.

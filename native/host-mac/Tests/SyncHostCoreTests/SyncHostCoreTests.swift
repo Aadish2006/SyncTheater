@@ -1,0 +1,137 @@
+import CSyncProtocol
+import Darwin
+import Foundation
+import Testing
+@testable import SyncHostCore
+
+@Suite("Phase N0 Core Protocol & UDP Registry")
+struct SyncHostCoreTests {
+  @Test("C header struct sizes match canonical 28-byte header and 8-byte ack")
+  func cHeaderLayout() {
+    #expect(MemoryLayout<SyncPacketHeader>.size == 28)
+    #expect(MemoryLayout<SyncRegisterAckPayload>.size == 8)
+    #expect(SYNC_HEADER_BYTES == 28)
+  }
+
+  @Test("PacketCodec round-trip and validation guards")
+  func packetRoundTrip() throws {
+    let payload = Data("Pixel-8".utf8)
+    let original = SyncPacket(
+      packetType: .register,
+      flags: UInt16(SYNC_FLAG_STEREO.rawValue),
+      nodeId: 0,
+      seq: 42,
+      timestampUs: 987_654_321,
+      meta: 10,
+      payload: payload
+    )
+
+    let encoded = try PacketCodec.encode(original)
+    #expect(encoded.count == 28 + payload.count)
+
+    let decoded = try PacketCodec.decode(encoded)
+    #expect(decoded == original)
+
+    var badMagic = encoded
+    badMagic[0] = 0x00
+    #expect(throws: PacketCodecError.invalidMagic) {
+      _ = try PacketCodec.decode(badMagic)
+    }
+
+    #expect(throws: PacketCodecError.bufferTooSmall) {
+      _ = try PacketCodec.decode(Data(encoded.prefix(12)))
+    }
+  }
+
+  @Test("NodeRegistry handles registration idempotency, heartbeat, and 6s eviction")
+  func registryLifecycle() {
+    let registry = NodeRegistry(heartbeatTimeoutMs: 6000)
+    let ep1 = UdpEndpoint(ip: "192.168.1.50", port: 50001)
+
+    let (node1, isNew1) = registry.register(endpoint: ep1, label: "Pixel 8", nowUs: 1_000_000)
+    #expect(isNew1 == true)
+    #expect(node1.nodeId == 1)
+
+    let (node1Retry, isNewRetry) = registry.register(endpoint: ep1, label: "Pixel 8", nowUs: 1_500_000)
+    #expect(isNewRetry == false)
+    #expect(node1Retry.nodeId == 1)
+
+    let hb = registry.recordHeartbeat(endpoint: ep1, nodeId: 1, nowUs: 5_000_000)
+    #expect(hb?.heartbeatCount == 1)
+    #expect(registry.evictExpired(nowUs: 9_000_000).isEmpty)
+
+    let evicted = registry.evictExpired(nowUs: 11_500_000)
+    #expect(evicted.count == 1)
+    #expect(evicted[0].nodeId == 1)
+    #expect(registry.allNodes().isEmpty)
+  }
+
+  @Test("Live UDP Unicast loopback REGISTER -> REGISTER_ACK -> HEARTBEAT -> UNREGISTER")
+  func udpLoopbackRegistration() throws {
+    let server = UdpHostServer(port: 0)
+    try server.start()
+    defer { server.stop() }
+
+    let clientFd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
+    #expect(clientFd >= 0)
+    defer { close(clientFd) }
+
+    var timeout = timeval(tv_sec: 2, tv_usec: 0)
+    setsockopt(clientFd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+
+    var dest = sockaddr_in()
+    dest.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+    dest.sin_family = sa_family_t(AF_INET)
+    dest.sin_port = server.boundPort.bigEndian
+    inet_pton(AF_INET, "127.0.0.1", &dest.sin_addr)
+
+    func sendAndReceive(_ packet: SyncPacket) throws -> SyncPacket {
+      let bytes = try PacketCodec.encode(packet)
+      let sent = bytes.withUnsafeBytes { raw in
+        withUnsafePointer(to: &dest) { ptr in
+          ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { saPtr in
+            sendto(clientFd, raw.baseAddress, raw.count, 0, saPtr, socklen_t(MemoryLayout<sockaddr_in>.size))
+          }
+        }
+      }
+      #expect(sent == bytes.count)
+
+      var rxBuf = [UInt8](repeating: 0, count: 1500)
+      let got = rxBuf.withUnsafeMutableBytes { raw in
+        recvfrom(clientFd, raw.baseAddress, raw.count, 0, nil, nil)
+      }
+      #expect(got >= 28)
+      return try PacketCodec.decode(Data(rxBuf[0 ..< got]))
+    }
+
+    let regAck = try sendAndReceive(
+      SyncPacket(packetType: .register, seq: 1, timestampUs: 100, payload: Data("Galaxy-S24".utf8))
+    )
+    #expect(regAck.packetType == .registerAck)
+    let ackPayload = try PacketCodec.decodeRegisterAck(regAck.payload)
+    #expect(ackPayload.assignedNodeId == 1)
+    #expect(ackPayload.heartbeatIntervalMs == 2000)
+    #expect(ackPayload.heartbeatTimeoutMs == 6000)
+
+    let hbAck = try sendAndReceive(
+      SyncPacket(packetType: .heartbeat, nodeId: ackPayload.assignedNodeId, seq: 2, timestampUs: 200)
+    )
+    #expect(hbAck.packetType == .heartbeatAck)
+    #expect(hbAck.nodeId == 1)
+    #expect(server.registry.allNodes().count == 1)
+
+    let unregBytes = try PacketCodec.encode(
+      SyncPacket(packetType: .unregister, nodeId: ackPayload.assignedNodeId, seq: 3, timestampUs: 300)
+    )
+    _ = unregBytes.withUnsafeBytes { raw in
+      withUnsafePointer(to: &dest) { ptr in
+        ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { saPtr in
+          sendto(clientFd, raw.baseAddress, raw.count, 0, saPtr, socklen_t(MemoryLayout<sockaddr_in>.size))
+        }
+      }
+    }
+
+    usleep(50_000)
+    #expect(server.registry.allNodes().isEmpty)
+  }
+}

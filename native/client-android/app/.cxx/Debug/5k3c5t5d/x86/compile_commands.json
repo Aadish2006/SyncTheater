@@ -1,0 +1,7 @@
+[
+{
+  "directory": "/Users/aadish/Desktop/SyncIT/native/client-android/app/.cxx/Debug/5k3c5t5d/x86",
+  "command": "/Users/aadish/Library/Android/sdk/ndk/27.0.12077973/toolchains/llvm/prebuilt/darwin-x86_64/bin/clang++ --target=i686-none-linux-android26 --sysroot=/Users/aadish/Library/Android/sdk/ndk/27.0.12077973/toolchains/llvm/prebuilt/darwin-x86_64/sysroot -Dsynctheater_native_EXPORTS -I/Users/aadish/Desktop/SyncIT/native/client-android/app/src/main/cpp/../../../../protocol -g -DANDROID -fdata-sections -ffunction-sections -funwind-tables -fstack-protector-strong -no-canonical-prefixes -D_FORTIFY_SOURCE=2 -Wformat -Werror=format-security  -std=c++20 -Wall -Wextra -fno-limit-debug-info  -fPIC -o CMakeFiles/synctheater_native.dir/sync_client.cpp.o -c /Users/aadish/Desktop/SyncIT/native/client-android/app/src/main/cpp/sync_client.cpp",
+  "file": "/Users/aadish/Desktop/SyncIT/native/client-android/app/src/main/cpp/sync_client.cpp"
+}
+]
