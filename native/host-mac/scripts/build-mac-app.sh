@@ -38,5 +38,10 @@ fi
 
 codesign --force --deep --sign - "${APP_BUNDLE}"
 
+ZIP_PATH="${PKG_DIR}/dist/SyncTheaterHost-macOS.zip"
+rm -f "${ZIP_PATH}"
+ditto -c -k --keepParent "${APP_BUNDLE}" "${ZIP_PATH}"
+
 echo "Built bundle: ${APP_BUNDLE}"
+echo "Built archive: ${ZIP_PATH}"
 echo "Launch with : open \"${APP_BUNDLE}\""

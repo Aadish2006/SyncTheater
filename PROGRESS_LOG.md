@@ -480,3 +480,40 @@ Every completed step or milestone is recorded here immediately after completion.
   - Automated: `./native/client-android/scripts/build-android-release.sh` built `SyncTheater-1.0.0-mvp.apk` (`41M`, signed), `swift test` passed `7/7` tests (including `ApkHttpServer`), `./native/host-mac/scripts/build-mac-app.sh` generated `AppIcon.icns` and bundled `Resources/SyncTheater.apk` into `SyncTheaterHost.app`, and `curl -sI http://127.0.0.1:9001/SyncTheater.apk` returned `200 OK` (`Content-Length: 42616658`).
   - Local Party Test: Open `SyncTheaterHost.app` on your Mac, tap the top-right **QR** button, switch to **Get Android App**, scan with a friend's phone camera (or open `http://<MAC_IP>:9001/` in Chrome), download & install `SyncTheater.apk`, then connect and play live synced audio.
 - **Next Up:** Wait for user verification of the Mac + Android MVP install/share flow before starting **Phase N4: Windows WASAPI Loopback**.
+
+
+### [Step 21] - Unified SyncTheater Portal Website (Mac + Android Downloads & Restyled Website Mode) (2026-12-20 19:25)
+- **Goal:** Create an elegant unified website matching the calm landscape SyncTheater UI that provides one-click downloads for both the macOS Host app (`SyncTheaterHost-macOS.zip`) and Android APK (`SyncTheater-1.0.0-mvp.apk`), alongside full zero-install Website Mode (`/host` and `/guest`).
+- **Files Created/Modified:**
+  - `native/host-mac/scripts/build-mac-app.sh`
+  - `server/src/index.ts`
+  - `client/index.html`
+  - `client/src/App.tsx`
+  - `client/src/components/CalmChrome.tsx`
+  - `client/src/pages/LandingPage.tsx`
+  - `client/src/pages/HostPage.tsx`
+  - `client/src/pages/GuestPage.tsx`
+  - `PROGRESS_LOG.md`
+- **Key Technical Decisions:**
+  - Updated `build-mac-app.sh` to package `SyncTheaterHost.app` into `SyncTheaterHost-macOS.zip` via `ditto -c -k --keepParent` so macOS bundle metadata, code signature, and Unix permissions stay intact on download.
+  - Added `/api/downloads`, `/api/downloads/mac`, and `/api/downloads/android` Express routes in `server/src/index.ts` returning availability, byte sizes, and streaming attachments for both `SyncTheaterHost-macOS.zip` (`~11.1 MB`) and `SyncTheater-1.0.0-mvp.apk` (`~40.6 MB`).
+  - Made `/` the unified Landing & Downloads Portal (`LandingPage.tsx`), moved Browser Host Console to `/host` (`HostPage.tsx`), kept Browser Guest Mode at `/guest` (`GuestPage.tsx`), and shared `CalmScenicHero` + `MedallionCard` (`CalmChrome.tsx`) across all three pages with matching misty sky, mountain/pine SVG landscape, `#283C3E` Deep Pine stage, Pastel Sky/Sage tiles, and crisp `#F6F8F7` sheet cards while preserving 100% of Phase 1–4 web audio/WebRTC/spatial features.
+- **How to Verify:**
+  - Automated: `npm run typecheck && npm run build` passed (`tsc`, `vite build` 41 modules); smoke test on `NODE_ENV=production node server/dist/index.js` confirmed `/api/downloads`, `/api/downloads/mac` (`200 OK`), `/api/downloads/android` (`200 OK`), `/`, `/host`, and `/guest` all return HTTP `200`.
+  - Local Browser Test: Run `npm run dev` (or `NODE_ENV=production PORT=3001 node server/dist/index.js`), open `http://localhost:5173/` (or `http://localhost:3001/`), test both download buttons and the Android APK / Web Guest QR switcher, and switch to **Web Host** (`/host`) and **Web Guest** (`/guest`) from the top navigation bar.
+- **Next Up:** Wait for user review of the unified website & downloads portal before proceeding to **Phase N4: Windows WASAPI Loopback**.
+
+
+### [Step 22] - Fix APK Install Compatibility, Enable R8 Shrinking (41 MB -> 3.4 MB), v3 Signing & `.debug` Suffix (2026-12-20 19:54)
+- **Goal:** Eliminate release APK install conflicts against existing debug builds, shrink the bloated 39 MB icon DEX payload so Google Play Protect scans quickly, and ensure 16 KB zipalign + APK Signature Scheme v3 verification.
+- **Files Created/Modified:**
+  - `native/client-android/app/proguard-rules.pro`
+  - `native/client-android/app/build.gradle.kts`
+  - `PROGRESS_LOG.md`
+- **Key Technical Decisions:**
+  - Inspected `SyncTheater-1.0.0-mvp.apk` (`41M`) and found 39.04 MB in `classes.dex`/`classes2.dex` from unshrunk `material-icons-extended`, which slows/stalls Play Protect scans, alongside `applicationId` collision (`com.synctheater.client`) against previously installed debug builds signed with the Android Studio debug keystore.
+  - Enabled `isMinifyEnabled = true` and `isShrinkResources = true` with `proguard-rules.pro` preserving `NativeSyncClient` (`onNativeSnapshot` + `native*` JNI symbols), `SyncPlaybackService`, `MainActivity`, and ZXing classes—reducing the signed multi-ABI APK from `41M` down to `3.4M`.
+  - Added `applicationIdSuffix = ".debug"` to `buildTypes.debug`, bumped `versionCode = 4`, and enabled APK Signature Scheme v3 (`enableV3Signing = true`), verified via `apksigner verify` and `zipalign -c -P 16 4`, then rebundled `SyncTheaterHost.app` and `SyncTheaterHost-macOS.zip`.
+- **How to Verify:**
+  - Uninstall any older debug build (`SyncTheater` / `SyncTheater Native`) from your Motorola phone first (to clear the old debug signature), then install the new `3.4M` `SyncTheater-1.0.0-mvp.apk` from `http://<MAC_IP>:9001/` or `http://<MAC_IP>:5173/api/downloads/android` (if Play Protect prompts, tap **More details → Install anyway** after the quick scan).
+- **Next Up:** Wait for user confirmation that the `3.4M` signed APK installs and runs cleanly on Android before proceeding to **Phase N4: Windows WASAPI Loopback**.

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { existsSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { WebSocket, WebSocketServer } from 'ws';
@@ -73,6 +73,69 @@ app.get('/api/host-info', (req, res) => {
   };
 
   res.json(payload);
+});
+
+const REPO_ROOT = path.resolve(__dirname, '../..');
+
+function resolveMacArchivePath(): string | null {
+  const candidates = [
+    path.join(REPO_ROOT, 'native/host-mac/dist/SyncTheaterHost-macOS.zip'),
+  ];
+  return candidates.find((p) => existsSync(p)) ?? null;
+}
+
+function resolveAndroidApkPath(): string | null {
+  const candidates = [
+    path.join(REPO_ROOT, 'native/client-android/dist/SyncTheater-1.0.0-mvp.apk'),
+    path.join(REPO_ROOT, 'native/client-android/app/build/outputs/apk/release/app-release.apk'),
+  ];
+  return candidates.find((p) => existsSync(p)) ?? null;
+}
+
+app.get('/api/downloads', (_req, res) => {
+  const macPath = resolveMacArchivePath();
+  const androidPath = resolveAndroidApkPath();
+  const macSize = macPath ? statSync(macPath).size : null;
+  const androidSize = androidPath ? statSync(androidPath).size : null;
+
+  res.json({
+    mac: {
+      available: macPath !== null,
+      filename: 'SyncTheaterHost-macOS.zip',
+      sizeBytes: macSize,
+      version: '1.0.0',
+      url: '/api/downloads/mac',
+      platform: 'macOS 14.2+ (Apple Silicon)',
+    },
+    android: {
+      available: androidPath !== null,
+      filename: 'SyncTheater-1.0.0-mvp.apk',
+      sizeBytes: androidSize,
+      version: '1.0.0-mvp',
+      url: '/api/downloads/android',
+      platform: 'Android 9+ (arm64-v8a / armeabi-v7a)',
+    },
+  });
+});
+
+app.get('/api/downloads/mac', (_req, res) => {
+  const macPath = resolveMacArchivePath();
+  if (!macPath) {
+    res.status(404).json({ error: 'macOS archive not built yet.' });
+    return;
+  }
+  res.setHeader('Content-Type', 'application/zip');
+  res.download(macPath, 'SyncTheaterHost-macOS.zip');
+});
+
+app.get('/api/downloads/android', (_req, res) => {
+  const androidPath = resolveAndroidApkPath();
+  if (!androidPath) {
+    res.status(404).json({ error: 'Android APK not built yet.' });
+    return;
+  }
+  res.setHeader('Content-Type', 'application/vnd.android.package-archive');
+  res.download(androidPath, 'SyncTheater-1.0.0-mvp.apk');
 });
 
 app.post(

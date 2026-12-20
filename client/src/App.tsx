@@ -1,7 +1,14 @@
 import { GuestPage } from './pages/GuestPage';
 import { HostPage } from './pages/HostPage';
+import { LandingPage } from './pages/LandingPage';
 
 export function App() {
-  const isGuest = window.location.pathname.startsWith('/guest');
-  return isGuest ? <GuestPage /> : <HostPage />;
+  const pathname = window.location.pathname;
+  if (pathname.startsWith('/guest')) {
+    return <GuestPage />;
+  }
+  if (pathname.startsWith('/host')) {
+    return <HostPage />;
+  }
+  return <LandingPage />;
 }

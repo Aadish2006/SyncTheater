@@ -21,7 +21,7 @@ android {
     applicationId = "com.synctheater.client"
     minSdk = 28
     targetSdk = 36
-    versionCode = 3
+    versionCode = 4
     versionName = "1.0.0-mvp"
 
     externalNativeBuild {
@@ -39,13 +39,25 @@ android {
         storePassword = keystoreProps.getProperty("storePassword")
         keyAlias = keystoreProps.getProperty("keyAlias")
         keyPassword = keystoreProps.getProperty("keyPassword")
+        enableV1Signing = true
+        enableV2Signing = true
+        enableV3Signing = true
       }
     }
   }
 
   buildTypes {
+    debug {
+      applicationIdSuffix = ".debug"
+      versionNameSuffix = "-debug"
+    }
     release {
-      isMinifyEnabled = false
+      isMinifyEnabled = true
+      isShrinkResources = true
+      proguardFiles(
+        getDefaultProguardFile("proguard-android-optimize.txt"),
+        "proguard-rules.pro",
+      )
       ndk {
         abiFilters += listOf("arm64-v8a", "armeabi-v7a")
       }
