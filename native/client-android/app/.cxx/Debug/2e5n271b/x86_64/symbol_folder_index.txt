@@ -1,0 +1,1 @@
+/Users/aadish/Desktop/SyncIT/native/client-android/app/build/intermediates/cxx/Debug/2e5n271b/obj/x86_64

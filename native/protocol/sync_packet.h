@@ -25,6 +25,10 @@ typedef enum SyncPacketType {
   SYNC_PKT_HEARTBEAT_ACK = 0x04,
   SYNC_PKT_UNREGISTER = 0x05,
 
+  /* Phase M2: Nearby LAN Host Discovery */
+  SYNC_PKT_DISCOVER = 0x06,
+  SYNC_PKT_DISCOVER_ACK = 0x07,
+
   /* Phase N1: Clock Sync & Timed Pulse (Reserved) */
   SYNC_PKT_SYNC_PING = 0x10,
   SYNC_PKT_SYNC_PONG = 0x11,
@@ -107,6 +111,13 @@ typedef struct SyncDeviceConfigPayload {
   uint32_t reserved;
 } SyncDeviceConfigPayload;
 
+typedef struct SyncDiscoverAckPayload {
+  uint16_t hostPort;   // listening UDP port (e.g., 9000)
+  uint8_t isStreaming; // 0 = idle, 1 = live audio active
+  uint8_t nodeCount;   // connected speakers count (clamped 0..255)
+  char hostName[32];   // UTF-8 zero-padded host name
+} SyncDiscoverAckPayload;
+
 #pragma pack(pop)
 
 #if defined(__cplusplus)
@@ -120,6 +131,8 @@ static_assert(sizeof(SyncTestTonePayload) == 8,
               "SyncTestTonePayload must be exactly 8 bytes");
 static_assert(sizeof(SyncDeviceConfigPayload) == 12,
               "SyncDeviceConfigPayload must be exactly 12 bytes");
+static_assert(sizeof(SyncDiscoverAckPayload) == 36,
+              "SyncDiscoverAckPayload must be exactly 36 bytes");
 #elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
 _Static_assert(sizeof(SyncPacketHeader) == SYNC_HEADER_BYTES,
                "SyncPacketHeader must be exactly 28 bytes");
@@ -131,6 +144,8 @@ _Static_assert(sizeof(SyncTestTonePayload) == 8,
                "SyncTestTonePayload must be exactly 8 bytes");
 _Static_assert(sizeof(SyncDeviceConfigPayload) == 12,
                "SyncDeviceConfigPayload must be exactly 12 bytes");
+_Static_assert(sizeof(SyncDiscoverAckPayload) == 36,
+               "SyncDiscoverAckPayload must be exactly 36 bytes");
 #endif
 
 #ifdef __cplusplus

@@ -3,152 +3,6 @@ import Dispatch
 import Foundation
 import SyncHostCore
 
-final class LiveStreamCoordinator: @unchecked Sendable {
-  private let tap = SystemAudioTap()
-  private let encoder: OpusStreamEncoder
-  private let server: UdpHostServer
-  private let hostOutput: HostTonePlayer
-  private let lock = NSLock()
-
-  private var seq: UInt32 = 1
-  private var nextStampUs: Int64?
-  private var leadTimeUs: Int64 = 200_000
-  private var hostMuted = false
-  private var packetsSent: UInt64 = 0
-  private var recentPeak: Float = 0
-  private var lastPeakLogUs: Int64 = 0
-
-  init(server: UdpHostServer, hostOutput: HostTonePlayer) throws {
-    self.encoder = try OpusStreamEncoder(bitrateBps: 128_000)
-    self.server = server
-    self.hostOutput = hostOutput
-  }
-
-  var isStreaming: Bool {
-    tap.isRunning
-  }
-
-  func setLeadTimeMs(_ ms: Int64) {
-    let clamped = max(40, min(400, ms))
-    lock.lock()
-    leadTimeUs = clamped * 1_000
-    nextStampUs = nil
-    lock.unlock()
-    print("[LIVE] Lead time set to \(clamped) ms")
-  }
-
-  func toggleHostMute() {
-    lock.lock()
-    hostMuted.toggle()
-    let muted = hostMuted
-    lock.unlock()
-    hostOutput.setLiveMuted(muted)
-    print("[LIVE] Host speaker: \(muted ? "MUTED" : "ACTIVE (Host-as-a-Node)")")
-  }
-
-  func start() {
-    guard !tap.isRunning else {
-      print("[LIVE] Already streaming.")
-      return
-    }
-
-    lock.lock()
-    encoder.reset()
-    seq = 1
-    nextStampUs = nil
-    packetsSent = 0
-    recentPeak = 0
-    lastPeakLogUs = MonotonicClock.nowUs()
-    lock.unlock()
-    hostOutput.clearLiveBuffer()
-
-    do {
-      try tap.start { [weak self] ptr, frames, rate in
-        self?.handleCapturedAudio(ptr: ptr, frames: frames, sampleRate: rate)
-      }
-      print("[LIVE] Started Core Audio Process Tap @ \(Int(tap.sampleRate)) Hz -> 10 ms Opus @ 128 kbps")
-      print("[LIVE] Other macOS apps muted when tapped; Host plays through synced \(leadTimeUs / 1000) ms buffer.")
-    } catch {
-      print("[ERROR] \(error)")
-    }
-  }
-
-  func stop() {
-    guard tap.isRunning else { return }
-    tap.stop()
-    hostOutput.clearLiveBuffer()
-    print("[LIVE] Stopped system audio stream (sent \(packetsSent) Opus frames).")
-  }
-
-  private func handleCapturedAudio(ptr: UnsafePointer<Float>, frames: Int, sampleRate: Double) {
-    lock.lock()
-    let chunks = encoder.pushAudio(
-      interleavedStereo: ptr,
-      frameCount: frames,
-      inputSampleRate: sampleRate
-    )
-    if chunks.isEmpty {
-      lock.unlock()
-      return
-    }
-
-    let currentLead = leadTimeUs
-    let nowUs = MonotonicClock.nowUs()
-    let idealFirstStamp = nowUs + currentLead
-    if nextStampUs == nil || abs(idealFirstStamp - nextStampUs!) > 50_000 {
-      nextStampUs = idealFirstStamp
-    }
-
-    var localPackets: [(pcm: [Float], opus: Data, stamp: Int64, seq: UInt32)] = []
-    localPackets.reserveCapacity(chunks.count)
-
-    for chunk in chunks {
-      let stamp = nextStampUs!
-      nextStampUs = stamp + 10_000 // exact 10 ms step
-      let currentSeq = seq
-      seq &+= 1
-      packetsSent += 1
-      localPackets.append((chunk.pcm48k, chunk.opus, stamp, currentSeq))
-    }
-
-    for i in 0 ..< min(frames * 2, 1920) {
-      let a = abs(ptr[i])
-      if a > recentPeak { recentPeak = a }
-    }
-    var logMessage: String?
-    if nowUs - lastPeakLogUs >= 3_000_000 {
-      let pk = recentPeak
-      recentPeak = 0
-      lastPeakLogUs = nowUs
-      if pk < 0.00001 {
-        let termApp = ProcessInfo.processInfo.environment["TERM_PROGRAM"] ?? "your editor terminal"
-        logMessage =
-          "[WARN] Tap captured silence (peak=0.0) while running inside '\(termApp)'.\n" +
-          "[WARN] Run SyncHostCLI in macOS Terminal.app (already allowed in Settings), OR grant '\(termApp)' permission in System Settings -> Privacy & Security -> Screen & System Audio Recording."
-      } else {
-        logMessage = String(format: "[LIVE] Capturing audio cleanly (peak=%.4f, packets=%llu)", pk, packetsSent)
-      }
-    }
-    lock.unlock()
-
-    if let logMessage {
-      print(logMessage)
-    }
-
-    for pkt in localPackets {
-      _ = server.broadcastOpusFrame(
-        opusData: pkt.opus,
-        targetPlayTimeUs: pkt.stamp,
-        seq: pkt.seq
-      )
-      hostOutput.enqueueLiveFrame(
-        interleavedStereo48k: pkt.pcm,
-        targetPlayTimeUs: pkt.stamp
-      )
-    }
-  }
-}
-
 let envPort = ProcessInfo.processInfo.environment["SYNC_PORT"].flatMap(UInt16.init)
 let argPort = CommandLine.arguments.dropFirst().first.flatMap(UInt16.init)
 let port = argPort ?? envPort ?? UInt16(SYNC_DEFAULT_PORT)
@@ -178,7 +32,11 @@ let coordinator: LiveStreamCoordinator
 do {
   try tonePlayer.start()
   try server.start()
-  coordinator = try LiveStreamCoordinator(server: server, hostOutput: tonePlayer)
+  coordinator = try LiveStreamCoordinator(
+    server: server,
+    hostOutput: tonePlayer,
+    onLog: { print($0) }
+  )
 } catch {
   fputs("Failed to start SyncHostCLI: \(error)\n", stderr)
   exit(1)

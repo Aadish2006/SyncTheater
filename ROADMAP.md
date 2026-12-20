@@ -34,12 +34,31 @@ Because browser audio pipelines (Android ~128 ms HAL + WebRTC NetEQ jitter buffe
 - Encode 10 ms stereo Opus frames (`libopus`), stamp each packet with `targetPlayTimeUs`, and fan out via UDP Unicast to all registered nodes.
 - Decode Opus in Android C++ NDK and render directly inside Oboe's high-priority audio callback ring buffer with continuous drift correction (`< 2 ms` ignore, micro-resampling/nudging for `2–15 ms`, hard resync for `> 15 ms`).
 
-### Phase N3: Spatial Home Theater & Per-Device Calibration *(Implemented — Pending Acoustic Verification)*
+### Phase N3: Spatial Home Theater & Per-Device Calibration *(Completed & Verified)*
 - Add per-node spatial channel roles (`FULL`, `LEFT`, `RIGHT`, `REAR-LEFT`, `REAR-RIGHT`), per-device gain/volume, optional 220 Hz 2nd-order Butterworth high-pass EQ for phone speakers, and per-device hardware latency offset calibration (`SYNC_PKT_DEVICE_CONFIG` pushed from Host + on-device `-150..+150 ms` Android fine-tune slider).
 
-### Phase N4: Windows WASAPI Loopback & Polish *(Next Up)*
+---
+
+## Mac + Android Shareable MVP Track (Before Windows Phase N4)
+
+### Phase M1: Android Reliability, Foreground Service & Deep Links *(Completed & Verified)*
+- Run `NativeSyncClient` inside an Android `ForegroundService` (`mediaPlayback`) with persistent notification + Disconnect action, `WifiLock` (low-latency/high-perf), and partial `WakeLock`.
+- Add Host-timeout / Wi-Fi-drop auto-reconnect in C++ `sync_client.cpp`, local phone mute toggle, Keep-Screen-On toggle, Bluetooth output delay warning, and `synctheater://` deep-link auto-connect.
+
+### Phase M2: Polished Android App UX (Discovery, QR & Theater Screen) *(Completed & Verified)*
+- Modern dark-cinema / calm nature-inspired Android UI (Jetpack Compose Material 3) with Join screen (offline QR scan, Paste Link, UDP broadcast Nearby Hosts discovery, Recent Hosts, editable Speaker Name) and Now Playing Theater screen (Role badge, Sync Health pill, live RMS level meter, fine-tune offset slider + 0 ms reset).
+
+### Phase M3: Native macOS Host Control App (`SyncTheaterHost.app`) *(Completed & Verified)*
+- Build a standalone SwiftUI + AppKit `.app` wrapping `SyncHostCore` directly (Menu Bar + Theater Dashboard with matching calm landscape/sheet UI, `CIQRCodeGenerator` QR code, network interface picker, Host mute/lead controls, one-click presets, and per-speaker Role/Volume/HPF/Offset cards + clean TCC System Audio permission bundle).
+
+### Phase M4: Shareable Signed APK, Icons & Local Wi-Fi Installer *(Current Active Phase)*
+- Add matching Mac + Android app icons, signed multi-ABI (`arm64-v8a` + `armeabi-v7a`) Release APK (`1.0.0-mvp`), built-in HTTP APK share server (`:9001`) with "Get Android App" QR in `SyncTheaterHost.app`, and `INSTALL.md`.
+
+---
+
+### Phase N4: Windows WASAPI Loopback & Polish *(Post-MVP)*
 - Add Windows Host capture via **WASAPI Loopback** (`native/host-win`) implementing the exact same `sync_packet.h` UDP Unicast + Opus protocol.
-- Add automatic network/sleep recovery, clean node timeout/reconnection UX, and packaging polish.
+- Add multi-platform packaging polish.
 
 ---
 

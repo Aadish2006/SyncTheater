@@ -27,17 +27,35 @@ public final class UdpHostServer: @unchecked Sendable {
   private var evictionTimer: DispatchSourceTimer?
   private var toneSeq: UInt32 = 1
   private var configSeq: UInt32 = 1
+  private let hostDisplayName: String
+  private let stateLock = NSLock()
+  private var liveStreamingActive = false
   private let ioQueue = DispatchQueue(label: "synctheater.udp.host", qos: .userInteractive)
   private let onEvent: (@Sendable (HostEvent) -> Void)?
 
   public init(
     port: UInt16 = UInt16(SYNC_DEFAULT_PORT),
+    hostDisplayName: String = Host.current().localizedName ?? ProcessInfo.processInfo.hostName,
     registry: NodeRegistry = NodeRegistry(),
     onEvent: (@Sendable (HostEvent) -> Void)? = nil
   ) {
     self.requestedPort = port
+    let cleanName = hostDisplayName.trimmingCharacters(in: .whitespacesAndNewlines)
+    self.hostDisplayName = cleanName.isEmpty ? "SyncTheater Mac" : cleanName
     self.registry = registry
     self.onEvent = onEvent
+  }
+
+  public func setLiveStreaming(_ active: Bool) {
+    stateLock.lock()
+    liveStreamingActive = active
+    stateLock.unlock()
+  }
+
+  public var isLiveStreaming: Bool {
+    stateLock.lock()
+    defer { stateLock.unlock() }
+    return liveStreamingActive
   }
 
   public func start() throws {
@@ -303,6 +321,25 @@ public final class UdpHostServer: @unchecked Sendable {
       if let removed = registry.unregister(endpoint: endpoint, nodeId: packet.nodeId) {
         onEvent?(.nodeUnregistered(removed))
       }
+
+    case .discover:
+      let nodeCount = UInt8(min(255, registry.allNodes().count))
+      let ackPayload = PacketCodec.encodeDiscoverAck(
+        DiscoverAckData(
+          hostPort: boundPort,
+          isStreaming: isLiveStreaming,
+          nodeCount: nodeCount,
+          hostName: hostDisplayName
+        )
+      )
+      let reply = SyncPacket(
+        packetType: .discoverAck,
+        nodeId: 0,
+        seq: packet.seq,
+        timestampUs: nowUs,
+        payload: ackPayload
+      )
+      sendPacket(reply, to: endpoint)
 
     case .syncPing:
       let pongPayload = PacketCodec.encodeSyncPong(

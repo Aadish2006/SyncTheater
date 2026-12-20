@@ -7,6 +7,8 @@ public enum PacketType: UInt8, Sendable {
   case heartbeat = 0x03
   case heartbeatAck = 0x04
   case unregister = 0x05
+  case discover = 0x06
+  case discoverAck = 0x07
   case syncPing = 0x10
   case syncPong = 0x11
   case testTone = 0x12
@@ -78,7 +80,7 @@ public struct TestToneData: Sendable, Equatable {
   }
 }
 
-public enum SpeakerRole: UInt8, Sendable, Equatable {
+public enum SpeakerRole: UInt8, Sendable, Equatable, CaseIterable, Hashable {
   case full = 0
   case left = 1
   case right = 2
@@ -132,6 +134,25 @@ public struct DeviceConfigData: Sendable, Equatable {
     self.highPassCutoffHz = highPassCutoffHz
     self.volumePermille = min(volumePermille, 1000)
     self.latencyOffsetMs = max(-150, min(150, latencyOffsetMs))
+  }
+}
+
+public struct DiscoverAckData: Sendable, Equatable {
+  public var hostPort: UInt16
+  public var isStreaming: Bool
+  public var nodeCount: UInt8
+  public var hostName: String
+
+  public init(
+    hostPort: UInt16,
+    isStreaming: Bool,
+    nodeCount: UInt8,
+    hostName: String
+  ) {
+    self.hostPort = hostPort
+    self.isStreaming = isStreaming
+    self.nodeCount = nodeCount
+    self.hostName = hostName
   }
 }
 
@@ -296,6 +317,38 @@ public enum PacketCodec {
       highPassCutoffHz: cutoff,
       volumePermille: vol,
       latencyOffsetMs: offsetMs
+    )
+  }
+
+  public static func encodeDiscoverAck(_ ack: DiscoverAckData) -> Data {
+    var data = Data(capacity: 36)
+    appendLE(ack.hostPort, to: &data)
+    data.append(ack.isStreaming ? 1 : 0)
+    data.append(ack.nodeCount)
+
+    var nameBytes = Array(ack.hostName.utf8.prefix(31))
+    while nameBytes.count < 32 {
+      nameBytes.append(0)
+    }
+    data.append(contentsOf: nameBytes)
+    return data
+  }
+
+  public static func decodeDiscoverAck(_ data: Data) throws -> DiscoverAckData {
+    guard data.count >= 36 else {
+      throw PacketCodecError.truncatedPayload
+    }
+    let hostPort: UInt16 = readLE(data, offset: 0)
+    let isStreaming = data[data.startIndex + 2] != 0
+    let nodeCount = data[data.startIndex + 3]
+    let nameSlice = data[(data.startIndex + 4) ..< (data.startIndex + 36)]
+    let rawName = nameSlice.prefix { $0 != 0 }
+    let hostName = String(decoding: rawName, as: UTF8.self)
+    return DiscoverAckData(
+      hostPort: hostPort,
+      isStreaming: isStreaming,
+      nodeCount: nodeCount,
+      hostName: hostName
     )
   }
 

@@ -354,3 +354,98 @@ Every completed step or milestone is recorded here immediately after completion.
   - Automated: `clang -std=c11 -fsyntax-only native/protocol/sync_packet.h && clang++ -std=c++20 -x c++-header -fsyntax-only native/protocol/sync_packet.h`, `swift package --package-path native/host-mac clean && swift test --package-path native/host-mac && swift build --package-path native/host-mac --product SyncHostCLI` (6/6 tests pass), and NDK `aarch64-linux-android28-clang++ -std=c++20 -Wall -Wextra -fsyntax-only native/client-android/app/src/main/cpp/sync_client.cpp`.
   - Local Device Test: Restart `SyncHostCLI` in `Terminal.app`, click **Run ▶** in Android Studio on your Motorola phone, connect & press `s` + Enter, then test `nodes`, `role 1 left`, `hpf 1 on`, `vol 1 70`, `offset 1 -20`, and the phone's `-150..+150 ms` fine-tune slider.
 - **Next Up:** Wait for user verification of Phase N3 spatial roles, HPF bass cut, and fine-tune calibration before starting **Phase N4: Windows WASAPI Loopback & Polish**.
+
+
+### [Step 16] - Phase M1 Implementation: Android ForegroundService, Wi-Fi/Wake Locks, Auto-Reconnect & Deep Links (2026-12-20 17:26)
+- **Goal:** Make Android background playback resilient to screen locking/app switching, survive Host restarts or brief Wi-Fi drops, warn on Bluetooth output latency, and support `synctheater://` QR/URI deep-link auto-connect.
+- **Files Created/Modified:**
+  - `ROADMAP.md`
+  - `PROGRESS_LOG.md`
+  - `native/client-android/app/src/main/AndroidManifest.xml`
+  - `native/client-android/app/src/main/cpp/sync_client.cpp`
+  - `native/client-android/app/src/main/java/com/synctheater/client/NativeSyncClient.kt`
+  - `native/client-android/app/src/main/java/com/synctheater/client/SyncPlaybackService.kt`
+  - `native/client-android/app/src/main/java/com/synctheater/client/MainActivity.kt`
+- **Key Technical Decisions:**
+  - Moved `NativeSyncClient` ownership out of `MainActivity` into `SyncPlaybackService` (`foregroundServiceType="mediaPlayback"`, `START_NOT_STICKY`), acquiring `PowerManager.PARTIAL_WAKE_LOCK` + `WifiManager.WIFI_MODE_FULL_LOW_LATENCY` (falling back to `WIFI_MODE_FULL_HIGH_PERF` below API 29) + `AudioFocusRequest` (`USAGE_MEDIA`, muting transiently during phone calls).
+  - Added a persistent notification with **Mute/Unmute** and **Disconnect** actions so guests can switch apps or lock the screen without dropping sync.
+  - Added automatic Host-timeout detection in `sync_client.cpp` (`> 7s` without any server packet triggers `ResetForReconnect()`, `Status: reconnecting`, and `1s` `SYNC_PKT_REGISTER` retries) plus lock-free `localMuted_` in `AAudioLivePlayer::OnAudioReady` so local mute preserves sample-clock lockstep.
+  - Added `synctheater://<ip>:<port>` and `synctheater://join?host=<ip>&port=<port>` deep-link handling via `DeepLinkParser` in `MainActivity` (`launchMode="singleTop"`), `AudioDeviceCallback` Bluetooth latency warning banner, and `FLAG_KEEP_SCREEN_ON` toggle.
+- **How to Verify:**
+  - Automated: `aarch64-linux-android28-clang++ -std=c++20 -Wall -Wextra -fsyntax-only ... sync_client.cpp` passed (0 warnings/errors); `JAVA_HOME=/Users/aadish/Library/Java/JavaVirtualMachines/jbr-21.0.13.1/Contents/Home ./gradlew :app:assembleDebug` succeeded cleanly across all 4 ABIs (`arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`).
+  - Local Device Test: Install via Android Studio **Run ▶**, start `SyncHostCLI` on Mac (`s` + Enter), connect on phone, lock screen/switch apps (music keeps playing with notification Mute/Disconnect), stop and restart `SyncHostCLI` + `s` (phone auto-reconnects), toggle Keep Screen On / Mute Phone, and optionally test `adb shell am start -a android.intent.action.VIEW -d "synctheater://<YOUR_MAC_IP>:9000" com.synctheater.client`.
+- **Next Up:** Wait for user verification of Phase M1 on phone before starting **Phase M2: Polished Android App UX (Discovery, QR & Theater Screen)**.
+
+
+### [Step 17] - Phase M2 Implementation: Dark-Cinema Jetpack Compose UI, UDP Nearby Discovery & In-App QR Scanner (2026-12-20 18:42)
+- **Goal:** Upgrade the Android client into a polished consumer UX with UDP broadcast Nearby Hosts auto-discovery, offline in-app QR scanning, Clipboard Paste Link, Recent Hosts, structured C++ audio RMS/telemetry, and a dark-cinema Theater screen.
+- **Files Created/Modified:**
+  - `ROADMAP.md`
+  - `PROGRESS_LOG.md`
+  - `native/protocol/sync_packet.h`
+  - `native/host-mac/Sources/SyncHostCore/PacketCodec.swift`
+  - `native/host-mac/Sources/SyncHostCore/UdpHostServer.swift`
+  - `native/host-mac/Sources/SyncHostCLI/main.swift`
+  - `native/host-mac/Tests/SyncHostCoreTests/SyncHostCoreTests.swift`
+  - `native/client-android/build.gradle.kts`
+  - `native/client-android/app/build.gradle.kts`
+  - `native/client-android/app/src/main/AndroidManifest.xml`
+  - `native/client-android/app/src/main/cpp/sync_client.cpp`
+  - `native/client-android/app/src/main/java/com/synctheater/client/NativeSyncClient.kt`
+  - `native/client-android/app/src/main/java/com/synctheater/client/SyncPlaybackService.kt`
+  - `native/client-android/app/src/main/java/com/synctheater/client/ui/SyncTheme.kt`
+  - `native/client-android/app/src/main/java/com/synctheater/client/ui/JoinScreen.kt`
+  - `native/client-android/app/src/main/java/com/synctheater/client/ui/TheaterScreen.kt`
+  - `native/client-android/app/src/main/java/com/synctheater/client/MainActivity.kt`
+- **Key Technical Decisions:**
+  - Added `SYNC_PKT_DISCOVER` (`0x06`) and `SYNC_PKT_DISCOVER_ACK` (`0x07`, 36-byte `SyncDiscoverAckPayload`) to `sync_packet.h` and `UdpHostServer` so Android scans `255.255.255.255` plus every active IPv4 subnet broadcast address on port `9000` (working around mobile hotspots that filter global broadcast) and lists live Mac hosts with speaker count and streaming state.
+  - Added `nativeDiscoverHosts` and lock-free EMA `rmsLevel_` computation inside `AAudioLivePlayer::OnAudioReady`, switching JNI status updates to typed `onNativeSnapshot(...)` telemetry refreshed every `~150 ms` during playback.
+  - Upgraded Android UI to Jetpack Compose + Material 3 (`Kotlin 2.1.0` Compose plugin) with `ScanContract` (`zxing-android-embedded`) for 100% offline QR scanning without Play Services, a Clipboard Paste Link button (`synctheater://...` or `ip:port`), persisted Recent Hosts (`RecentHostsStore`), editable Speaker Name, large Channel Role badge (`FULL`/`LEFT`/`RIGHT`/`REAR-*`), Sync Health pill, live animated RMS meter, and `-150..+150 ms` Delay Fine-Tune slider with **Reset 0 ms**.
+- **How to Verify:**
+  - Automated: `clang -std=c11` / `clang++ -std=c++20` on `sync_packet.h`, `aarch64-linux-android28-clang++` on `sync_client.cpp`, `swift test --package-path native/host-mac` (`6/6` tests passed), `swift build --package-path native/host-mac --product SyncHostCLI`, and `./gradlew :app:assembleDebug` (`BUILD SUCCESSFUL` across all 4 ABIs) all passed.
+  - Local Device Test: Restart `SyncHostCLI` in `Terminal.app` (`swift run --package-path native/host-mac SyncHostCLI`), deploy via Android Studio **Run ▶** onto your Motorola phone, verify your Mac appears automatically under **Nearby Hosts** (1 tap to join), test **Scan QR** / **Paste Link** with `synctheater://<MAC_IP>:9000`, then press **`s` + Enter** on Mac and check the Role badge, animated audio meter, Sync Health pill, and Delay slider.
+- **Next Up:** Wait for user verification of Phase M2 on Mac + Motorola phone before starting **Phase M3: Native macOS Host Control App (`SyncTheaterHost.app`)**.
+
+
+### [Step 18] - Fix JNI `UnsatisfiedLinkError` Crash & Refresh Android UI to Calm Nature-Inspired Aesthetic (2026-12-20 18:50)
+- **Goal:** Fix the launch crash caused by a mismatched JNI class name on `nativeDiscoverHosts` and redesign the Android Compose UI around a serene atmospheric landscape, pastel action tiles, rounded white sheet, and floating mint-green center Home dock.
+- **Files Created/Modified:**
+  - `native/client-android/app/src/main/java/com/synctheater/client/NativeSyncClient.kt`
+  - `native/client-android/app/src/main/java/com/synctheater/client/ui/SyncTheme.kt`
+  - `native/client-android/app/src/main/java/com/synctheater/client/ui/ScenicComponents.kt`
+  - `native/client-android/app/src/main/java/com/synctheater/client/ui/JoinScreen.kt`
+  - `native/client-android/app/src/main/java/com/synctheater/client/ui/TheaterScreen.kt`
+  - `native/client-android/app/src/main/java/com/synctheater/client/MainActivity.kt`
+  - `PROGRESS_LOG.md`
+- **Key Technical Decisions:**
+  - Moved `@JvmStatic private external fun nativeDiscoverHosts(...)` from `NativeDiscoveryBridge` directly into `NativeSyncClient.Companion` so its JNI signature matches `Java_com_synctheater_client_NativeSyncClient_nativeDiscoverHosts` in `sync_client.cpp` (resolving the `UnsatisfiedLinkError` observed via `adb logcat`).
+  - Built `ScenicHeaderHero` (Compose `Canvas` sky gradient, warm sun, layered ochre/sage mountains, lake reflection, pine silhouettes feeding into `#283C3E` deep pine slate), `FeaturedMedallionCard` (white card with curved pastel coral right-edge medallion), two-column pastel square tiles (`#A2CFDC` Sky + `#9BC99D` Sage), crisp `#F6F8F7` rounded lower sheet cards, and a floating bottom navigation dock with a raised Mint (`#84C38B`) circular Home button.
+- **How to Verify:**
+  - Automated/Device: `./gradlew :app:assembleDebug` (`BUILD SUCCESSFUL in 6s`), `adb install -r ...app-debug.apk` succeeded, launched `.MainActivity` on connected Motorola phone (`ZN42265ZVV`), verified process running (`PID 25811`) after 2s with 0 `AndroidRuntime` errors.
+  - Visual & Functional Test: Browse the new UI on your phone, tap **Nearby Hosts** / **Scan QR** / **Paste Link** while `SyncHostCLI` runs in `Terminal.app`, and verify the Now Playing Theater card, live RMS meter, Mute/Screen On tiles, and Calibration slider.
+- **Next Up:** Wait for user confirmation of the redesigned Android UI & stability before starting **Phase M3: Native macOS Host Control App (`SyncTheaterHost.app`)**.
+
+
+### [Step 19] - Phase M3 Implementation: Native macOS Host Control App (`SyncTheaterHost.app`) Matching Calm Landscape UI (2026-12-20 19:01)
+- **Goal:** Replace CLI-only Mac control with a standalone native SwiftUI + AppKit `.app` (`SyncTheaterHost.app`) styled identically to the Android client, wrapping `SyncHostCore` with QR generation, interface selection, live audio telemetry, presets, and per-speaker spatial controls.
+- **Files Created/Modified:**
+  - `ROADMAP.md`
+  - `PROGRESS_LOG.md`
+  - `native/host-mac/Package.swift`
+  - `native/host-mac/Sources/SyncHostCore/PacketCodec.swift`
+  - `native/host-mac/Sources/SyncHostCore/NetworkDiscovery.swift`
+  - `native/host-mac/Sources/SyncHostCore/LiveStreamCoordinator.swift`
+  - `native/host-mac/Sources/SyncHostCLI/main.swift`
+  - `native/host-mac/Sources/SyncTheaterHost/Info.plist`
+  - `native/host-mac/Sources/SyncTheaterHost/SyncHostViewModel.swift`
+  - `native/host-mac/Sources/SyncTheaterHost/CalmComponents.swift`
+  - `native/host-mac/Sources/SyncTheaterHost/SyncTheaterHostApp.swift`
+  - `native/host-mac/scripts/build-mac-app.sh`
+- **Key Technical Decisions:**
+  - Extracted `LiveStreamCoordinator` + `LiveStreamTelemetry` into `SyncHostCore` so `SyncHostCLI` and `SyncTheaterHost.app` share 100% of the Core Audio Tap, Opus encoder, Host-as-a-Node output, and UDP broadcast engine without code duplication.
+  - Built `SyncTheaterHost` natively in SwiftUI + AppKit (Menu Bar icon + main Theater window) with a SwiftUI `Canvas` mountain/pine header, pastel coral medallion live-stream card, pastel sky/sage Host Mute & Test Pulse tiles, built-in CoreImage `CIQRCodeGenerator` (`synctheater://<ip>:9000`), network interface picker (`en0`/hotspot/VPN), Lead Buffer slider, Room Presets (*All Full*, *Stereo Pair*, *Movie + HPF*), and per-speaker Role/Volume/HPF/Offset cards.
+  - Packaged into a release `.app` bundle via `native/host-mac/scripts/build-mac-app.sh` with embedded `Info.plist` (`com.synctheater.host`, `NSAudioCaptureUsageDescription`) and ad-hoc `codesign`, plus an in-app privacy helper banner linking directly to macOS *Screen & System Audio Recording* if silence (`peak = 0.0`) is detected.
+- **How to Verify:**
+  - Automated: `swift test --package-path native/host-mac -Xswiftc -plugin-path -Xswiftc /Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing` (`6/6` tests passed), `./native/host-mac/scripts/build-mac-app.sh` succeeded (`SyncTheaterHost.app` built & signed), and `open native/host-mac/dist/SyncTheaterHost.app` launched cleanly (`PID 93641`).
+  - Local Device Test: Use **SyncTheaterHost.app** (now open on your Mac), click the top-right **QR button** and scan it with Android **SyncTheater -> Scan QR** (or tap **Nearby Hosts**), click **Start Live Stream** (grant audio permission if prompted on first launch), and test **Stereo Pair**, **Movie + HPF**, **Test Pulse**, and per-speaker sliders.
+- **Next Up:** Wait for user verification of Phase M3 (`SyncTheaterHost.app`) before starting **Phase M4: Shareable Signed APK, App Icons & Local Wi-Fi Installer**.

@@ -1,0 +1,14 @@
+/Users/aadish/Desktop/SyncIT/native/client-android/app/.cxx/Debug/2e5n271b/armeabi-v7a/CMakeFiles/synctheater_native.dir
+/Users/aadish/Desktop/SyncIT/native/client-android/app/.cxx/Debug/2e5n271b/armeabi-v7a/CMakeFiles/edit_cache.dir
+/Users/aadish/Desktop/SyncIT/native/client-android/app/.cxx/Debug/2e5n271b/armeabi-v7a/CMakeFiles/rebuild_cache.dir
+/Users/aadish/Desktop/SyncIT/native/client-android/app/.cxx/Debug/2e5n271b/armeabi-v7a/CMakeFiles/list_install_components.dir
+/Users/aadish/Desktop/SyncIT/native/client-android/app/.cxx/Debug/2e5n271b/armeabi-v7a/CMakeFiles/install.dir
+/Users/aadish/Desktop/SyncIT/native/client-android/app/.cxx/Debug/2e5n271b/armeabi-v7a/CMakeFiles/install/local.dir
+/Users/aadish/Desktop/SyncIT/native/client-android/app/.cxx/Debug/2e5n271b/armeabi-v7a/CMakeFiles/install/strip.dir
+/Users/aadish/Desktop/SyncIT/native/client-android/app/.cxx/Debug/2e5n271b/armeabi-v7a/_deps/opus-build/CMakeFiles/opus.dir
+/Users/aadish/Desktop/SyncIT/native/client-android/app/.cxx/Debug/2e5n271b/armeabi-v7a/_deps/opus-build/CMakeFiles/edit_cache.dir
+/Users/aadish/Desktop/SyncIT/native/client-android/app/.cxx/Debug/2e5n271b/armeabi-v7a/_deps/opus-build/CMakeFiles/rebuild_cache.dir
+/Users/aadish/Desktop/SyncIT/native/client-android/app/.cxx/Debug/2e5n271b/armeabi-v7a/_deps/opus-build/CMakeFiles/list_install_components.dir
+/Users/aadish/Desktop/SyncIT/native/client-android/app/.cxx/Debug/2e5n271b/armeabi-v7a/_deps/opus-build/CMakeFiles/install.dir
+/Users/aadish/Desktop/SyncIT/native/client-android/app/.cxx/Debug/2e5n271b/armeabi-v7a/_deps/opus-build/CMakeFiles/install/local.dir
+/Users/aadish/Desktop/SyncIT/native/client-android/app/.cxx/Debug/2e5n271b/armeabi-v7a/_deps/opus-build/CMakeFiles/install/strip.dir

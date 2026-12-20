@@ -9,6 +9,7 @@ let package = Package(
   products: [
     .library(name: "SyncHostCore", targets: ["SyncHostCore"]),
     .executable(name: "SyncHostCLI", targets: ["SyncHostCLI"]),
+    .executable(name: "SyncTheaterHost", targets: ["SyncTheaterHost"]),
   ],
   targets: [
     .target(
@@ -55,6 +56,20 @@ let package = Package(
           "-Xlinker", "__TEXT",
           "-Xlinker", "__info_plist",
           "-Xlinker", "Sources/SyncHostCLI/Info.plist",
+        ]),
+      ]
+    ),
+    .executableTarget(
+      name: "SyncTheaterHost",
+      dependencies: ["SyncHostCore"],
+      path: "Sources/SyncTheaterHost",
+      exclude: ["Info.plist"],
+      linkerSettings: [
+        .unsafeFlags([
+          "-Xlinker", "-sectcreate",
+          "-Xlinker", "__TEXT",
+          "-Xlinker", "__info_plist",
+          "-Xlinker", "Sources/SyncTheaterHost/Info.plist",
         ]),
       ]
     ),

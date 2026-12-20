@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+  android:width="108dp"
+  android:height="108dp"
+  android:viewportWidth="108"
+  android:viewportHeight="108">
+  <!-- Outer Coral Sound Ring -->
+  <path
+    android:fillColor="#00000000"
+    android:strokeColor="#EE9B8C"
+    android:strokeWidth="4.5"
+    android:strokeLineCap="round"
+    android:pathData="M28,54 A26,26 0 0,1 80,54" />
+  <!-- Middle Sky Wave Arc -->
+  <path
+    android:fillColor="#00000000"
+    android:strokeColor="#A2CFDC"
+    android:strokeWidth="4.5"
+    android:strokeLineCap="round"
+    android:pathData="M35,54 A19,19 0 0,1 73,54" />
+  <!-- Center Mint Speaker Medallion -->
+  <path
+    android:fillColor="#84C38B"
+    android:pathData="M54,42 A14,14 0 1,1 53.99,42 Z" />
+  <!-- White Speaker Cone Symbol -->
+  <path
+    android:fillColor="#FFFFFF"
+    android:pathData="M46,52 L51,52 L57,47 L57,65 L51,60 L46,60 Z" />
+  <path
+    android:fillColor="#00000000"
+    android:strokeColor="#FFFFFF"
+    android:strokeWidth="2.4"
+    android:strokeLineCap="round"
+    android:pathData="M60.5,51.5 A6.5,6.5 0 0,1 60.5,60.5" />
+</vector>

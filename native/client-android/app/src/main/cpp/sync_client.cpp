@@ -84,22 +84,6 @@ struct StereoBiquad {
   }
 };
 
-const char* SpeakerRoleName(uint8_t role) {
-  switch (role) {
-    case SYNC_ROLE_LEFT:
-      return "LEFT";
-    case SYNC_ROLE_RIGHT:
-      return "RIGHT";
-    case SYNC_ROLE_REAR_LEFT:
-      return "REAR-LEFT";
-    case SYNC_ROLE_REAR_RIGHT:
-      return "REAR-RIGHT";
-    case SYNC_ROLE_FULL:
-    default:
-      return "FULL";
-  }
-}
-
 class AAudioLivePlayer {
  public:
   ~AAudioLivePlayer() { Stop(); }
@@ -168,6 +152,24 @@ class AAudioLivePlayer {
 
   int32_t SampleRate() const { return sampleRate_; }
   double LastDriftMs() const { return lastDriftMs_.load(); }
+  float RmsLevel() const { return rmsLevel_.load(); }
+
+  void SetLocalMuted(bool muted) { localMuted_.store(muted); }
+  bool IsLocalMuted() const { return localMuted_.load(); }
+
+  void ResetForReconnect() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::fill(ringLeft_.begin(), ringLeft_.end(), 0);
+    std::fill(ringRight_.begin(), ringRight_.end(), 0);
+    expectedWriteSample_ = -1;
+    hasOpusSeq_ = false;
+    lastOpusSeq_ = 0;
+    pulseTotalSamples_ = 0;
+    hpf_.Reset();
+    if (decoder_ != nullptr) {
+      opus_decoder_ctl(decoder_, OPUS_RESET_STATE);
+    }
+  }
 
   void SetManualOffsetMs(int32_t offsetMs) {
     manualOffsetMs_.store(std::clamp<int32_t>(offsetMs, -150, 150));
@@ -402,6 +404,8 @@ class AAudioLivePlayer {
     self->lastCallbackUs_ = nowUs;
 
     const int64_t fadeSamples = std::min<int64_t>(240, pulseTotal / 4);
+    double sumSq = 0.0;
+    const bool muted = self->localMuted_.load();
 
     for (int32_t i = 0; i < numFrames; ++i) {
       const int64_t absSample = baseSample + i;
@@ -478,12 +482,25 @@ class AAudioLivePlayer {
       }
 
       const int32_t clampedL =
-          std::clamp(static_cast<int32_t>(std::llround(procL)), -32768, 32767);
+          muted ? 0 : std::clamp(static_cast<int32_t>(std::llround(procL)), -32768, 32767);
       const int32_t clampedR =
-          std::clamp(static_cast<int32_t>(std::llround(procR)), -32768, 32767);
+          muted ? 0 : std::clamp(static_cast<int32_t>(std::llround(procR)), -32768, 32767);
       out[i * 2] = static_cast<int16_t>(clampedL);
       out[i * 2 + 1] = static_cast<int16_t>(clampedR);
+      if (!muted) {
+        const double nl = static_cast<double>(clampedL) / 32767.0;
+        const double nr = static_cast<double>(clampedR) / 32767.0;
+        sumSq += 0.5 * (nl * nl + nr * nr);
+      }
     }
+
+    const float instantRms =
+        (muted || numFrames <= 0)
+            ? 0.0f
+            : static_cast<float>(std::sqrt(sumSq / static_cast<double>(numFrames)));
+    const float prevRms = self->rmsLevel_.load();
+    const float alpha = instantRms > prevRms ? 0.45f : 0.18f;
+    self->rmsLevel_.store(prevRms + alpha * (instantRms - prevRms));
 
     return AAUDIO_CALLBACK_RESULT_CONTINUE;
   }
@@ -505,6 +522,8 @@ class AAudioLivePlayer {
   double pulseFreqHz_ = 880.0;
   DeviceAudioConfig config_{};
   StereoBiquad hpf_{};
+  std::atomic<bool> localMuted_{false};
+  std::atomic<float> rmsLevel_{0.0f};
   std::atomic<int32_t> manualOffsetMs_{0};
   std::atomic<int64_t> hwLatencyUs_{15000};
   std::atomic<double> lastDriftMs_{0.0};
@@ -586,6 +605,10 @@ class UdpClientSession {
     livePlayer_.SetManualOffsetMs(offsetMs);
   }
 
+  void SetLocalMuted(bool muted) {
+    livePlayer_.SetLocalMuted(muted);
+  }
+
  private:
   void SendControlPacket(SyncPacketType type, uint32_t nodeId, uint32_t seq,
                          const void* payload, uint16_t payloadLen,
@@ -624,29 +647,29 @@ class UdpClientSession {
     }
 
     jclass cls = env->GetObjectClass(listenerRef_);
-    jmethodID mid = env->GetMethodID(cls, "onNativeStatus",
-                                     "(Ljava/lang/String;IJDD)V");
+    jmethodID mid = env->GetMethodID(
+        cls, "onNativeSnapshot",
+        "(Ljava/lang/String;IJDDDIIIZIJFZI)V");
     if (mid != nullptr) {
-      char driftBuf[32];
-      std::snprintf(driftBuf, sizeof(driftBuf), "%+.1f", livePlayer_.LastDriftMs());
       const DeviceAudioConfig cfg = livePlayer_.CurrentConfig();
-      const std::string hpfStr =
-          cfg.highPassEnabled
-              ? (std::to_string(cfg.highPassCutoffHz) + "Hz")
-              : "OFF";
-      const std::string fullStatus =
-          std::string(status) + " · " + audioInfo_ +
-          "\nRole=" + SpeakerRoleName(cfg.speakerRole) +
-          " · Vol=" + std::to_string(cfg.volumePermille / 10) + "%" +
-          " · HPF=" + hpfStr +
-          " · HostOff=" + std::to_string(cfg.serverOffsetMs) + "ms" +
-          " · opus=" + std::to_string(opusFramesReceived_) +
-          " · drift=" + driftBuf + "ms";
-      jstring jStatus = env->NewStringUTF(fullStatus.c_str());
-      env->CallVoidMethod(listenerRef_, mid, jStatus, static_cast<jint>(nodeId),
-                          static_cast<jlong>(acks), static_cast<jdouble>(rttMs),
-                          static_cast<jdouble>(offsetMs));
-      env->DeleteLocalRef(jStatus);
+      const jstring jState = env->NewStringUTF(status);
+      const jint jRole = static_cast<jint>(cfg.speakerRole);
+      const jint jVolPct = static_cast<jint>(cfg.volumePermille / 10);
+      const jint jHpfHz = static_cast<jint>(cfg.highPassCutoffHz);
+      const jboolean jHpfOn = cfg.highPassEnabled ? JNI_TRUE : JNI_FALSE;
+      const jint jHostOff = static_cast<jint>(cfg.serverOffsetMs);
+      const jlong jOpus = static_cast<jlong>(opusFramesReceived_);
+      const jfloat jRms = static_cast<jfloat>(livePlayer_.RmsLevel());
+      const jboolean jMuted = livePlayer_.IsLocalMuted() ? JNI_TRUE : JNI_FALSE;
+      const jint jSampleRate = static_cast<jint>(livePlayer_.SampleRate());
+
+      env->CallVoidMethod(
+          listenerRef_, mid, jState, static_cast<jint>(nodeId),
+          static_cast<jlong>(acks), static_cast<jdouble>(rttMs),
+          static_cast<jdouble>(offsetMs),
+          static_cast<jdouble>(livePlayer_.LastDriftMs()), jRole, jVolPct,
+          jHpfHz, jHpfOn, jHostOff, jOpus, jRms, jMuted, jSampleRate);
+      env->DeleteLocalRef(jState);
     }
     env->DeleteLocalRef(cls);
 
@@ -692,9 +715,17 @@ class UdpClientSession {
     uint16_t hbIntervalMs = SYNC_HEARTBEAT_INTERVAL_MS;
     uint64_t hbAcks = 0;
     int64_t lastRegOrHbTxUs = 0;
+    int64_t lastServerPacketUs = monotonicNowUs();
+    int64_t lastAudioRxUs = 0;
+    int64_t lastUiNotifyUs = 0;
     int64_t lastBurstStartUs = 0;
     int64_t lastPingTxUs = 0;
     int pingsRemainingInBurst = 0;
+    bool reconnecting = false;
+    isSynced_ = false;
+    opusFramesReceived_ = 0;
+    lastMedianRttMs_ = 0.0;
+    clockOffsetUs_ = 0;
     std::vector<SyncSample> syncSamples;
 
     NotifyStatus("registering", 0, 0, 0.0, 0.0);
@@ -704,12 +735,27 @@ class UdpClientSession {
       const int64_t nowUs = monotonicNowUs();
 
       if (nodeId_ == 0) {
-        if (nowUs - lastRegOrHbTxUs >= 500000) {
+        const int64_t retryIntervalUs = reconnecting ? 1000000LL : 500000LL;
+        if (nowUs - lastRegOrHbTxUs >= retryIntervalUs) {
           SendControlPacket(SYNC_PKT_REGISTER, 0, seq_++, label_.data(),
                             static_cast<uint16_t>(label_.size()), nowUs);
           lastRegOrHbTxUs = nowUs;
         }
       } else {
+        if (nowUs - lastServerPacketUs > 7000000LL) {
+          nodeId_ = 0;
+          isSynced_ = false;
+          hbAcks = 0;
+          lastBurstStartUs = 0;
+          lastPingTxUs = 0;
+          pingsRemainingInBurst = 0;
+          syncSamples.clear();
+          reconnecting = true;
+          livePlayer_.ResetForReconnect();
+          NotifyStatus("reconnecting", 0, 0, 0.0, 0.0);
+          continue;
+        }
+
         if (nowUs - lastRegOrHbTxUs >= static_cast<int64_t>(hbIntervalMs) * 1000LL) {
           SendControlPacket(SYNC_PKT_HEARTBEAT, nodeId_, seq_++, nullptr, 0, nowUs);
           lastRegOrHbTxUs = nowUs;
@@ -727,6 +773,15 @@ class UdpClientSession {
           SendControlPacket(SYNC_PKT_SYNC_PING, nodeId_, seq_++, nullptr, 0, nowUs);
           lastPingTxUs = nowUs;
           pingsRemainingInBurst -= 1;
+        }
+
+        if (isSynced_ && (nowUs - lastUiNotifyUs) >= 150000LL) {
+          const bool activeAudio =
+              lastAudioRxUs > 0 && (nowUs - lastAudioRxUs) < 1200000LL;
+          NotifyStatus(activeAudio ? "streaming" : "synced", nodeId_, hbAcks,
+                       lastMedianRttMs_,
+                       static_cast<double>(clockOffsetUs_) / 1000.0);
+          lastUiNotifyUs = nowUs;
         }
       }
 
@@ -753,18 +808,22 @@ class UdpClientSession {
           SyncRegisterAckPayload ack{};
           std::memcpy(&ack, rxBuf.data() + sizeof(SyncPacketHeader), sizeof(ack));
           nodeId_ = ack.assignedNodeId;
+          reconnecting = false;
           hbIntervalMs = ack.heartbeatIntervalMs > 0 ? ack.heartbeatIntervalMs
                                                      : SYNC_HEARTBEAT_INTERVAL_MS;
           lastRegOrHbTxUs = nowUs;
+          lastServerPacketUs = monotonicNowUs();
           NotifyStatus("connected", nodeId_, hbAcks, lastMedianRttMs_,
                        static_cast<double>(clockOffsetUs_) / 1000.0);
         } else if (hdr.packetType == SYNC_PKT_HEARTBEAT_ACK && nodeId_ != 0) {
+          lastServerPacketUs = monotonicNowUs();
           hbAcks += 1;
-          NotifyStatus("connected", nodeId_, hbAcks, lastMedianRttMs_,
+          NotifyStatus(isSynced_ ? "connected" : "syncing", nodeId_, hbAcks, lastMedianRttMs_,
                        static_cast<double>(clockOffsetUs_) / 1000.0);
         } else if (hdr.packetType == SYNC_PKT_SYNC_PONG &&
                    hdr.payloadLen >= sizeof(SyncPongPayload)) {
           const int64_t clientRxUs = monotonicNowUs();
+          lastServerPacketUs = clientRxUs;
           SyncPongPayload pong{};
           std::memcpy(&pong, rxBuf.data() + sizeof(SyncPacketHeader), sizeof(pong));
           const int64_t rttUs = std::max<int64_t>(0, clientRxUs - hdr.timestampUs);
@@ -779,12 +838,14 @@ class UdpClientSession {
           }
         } else if (hdr.packetType == SYNC_PKT_TEST_TONE &&
                    hdr.payloadLen >= sizeof(SyncTestTonePayload) && isSynced_) {
+          lastServerPacketUs = monotonicNowUs();
           SyncTestTonePayload tone{};
           std::memcpy(&tone, rxBuf.data() + sizeof(SyncPacketHeader), sizeof(tone));
           livePlayer_.SchedulePulse(hdr.timestampUs, clockOffsetUs_,
                                     tone.frequencyHz, tone.durationMs);
         } else if (hdr.packetType == SYNC_PKT_DEVICE_CONFIG &&
                    hdr.payloadLen >= sizeof(SyncDeviceConfigPayload)) {
+          lastServerPacketUs = monotonicNowUs();
           SyncDeviceConfigPayload cfg{};
           std::memcpy(&cfg, rxBuf.data() + sizeof(SyncPacketHeader), sizeof(cfg));
           livePlayer_.UpdateDeviceConfig(cfg);
@@ -793,11 +854,15 @@ class UdpClientSession {
                        static_cast<double>(clockOffsetUs_) / 1000.0);
         } else if (hdr.packetType == SYNC_PKT_AUDIO_OPUS &&
                    hdr.payloadLen > 0 && isSynced_) {
+          const int64_t rxNowUs = monotonicNowUs();
+          lastServerPacketUs = rxNowUs;
+          lastAudioRxUs = rxNowUs;
           livePlayer_.EnqueueOpusPacket(
               rxBuf.data() + sizeof(SyncPacketHeader), hdr.payloadLen, hdr.seq,
               hdr.timestampUs, clockOffsetUs_);
           opusFramesReceived_ += 1;
-          if (opusFramesReceived_ % 100 == 1) {
+          if (opusFramesReceived_ == 1 || (rxNowUs - lastUiNotifyUs) >= 150000LL) {
+            lastUiNotifyUs = rxNowUs;
             NotifyStatus("streaming", nodeId_, hbAcks, lastMedianRttMs_,
                          static_cast<double>(clockOffsetUs_) / 1000.0);
           }
@@ -860,4 +925,116 @@ extern "C" JNIEXPORT void JNICALL
 Java_com_synctheater_client_NativeSyncClient_nativeSetManualOffsetMs(
     JNIEnv*, jobject, jint offsetMs) {
   gSession.SetManualOffsetMs(static_cast<int32_t>(offsetMs));
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_synctheater_client_NativeSyncClient_nativeSetLocalMuted(
+    JNIEnv*, jobject, jboolean muted) {
+  gSession.SetLocalMuted(muted == JNI_TRUE);
+}
+
+extern "C" JNIEXPORT jobjectArray JNICALL
+Java_com_synctheater_client_NativeSyncClient_nativeDiscoverHosts(
+    JNIEnv* env, jobject, jobjectArray broadcastIps, jint port, jint timeoutMs) {
+  jclass stringClass = env->FindClass("java/lang/String");
+  std::vector<std::string> results;
+
+  int fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+  if (fd >= 0) {
+    int yes = 1;
+    setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &yes, sizeof(yes));
+
+    struct timeval tv {};
+    tv.tv_sec = 0;
+    tv.tv_usec = 40000;  // 40 ms recv timeout slices
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+
+    SyncPacketHeader hdr{};
+    hdr.magic = SYNC_PACKET_MAGIC;
+    hdr.version = SYNC_PROTOCOL_VERSION;
+    hdr.packetType = SYNC_PKT_DISCOVER;
+    hdr.flags = SYNC_FLAG_NONE;
+    hdr.nodeId = 0;
+    hdr.seq = 1;
+    hdr.timestampUs = monotonicNowUs();
+    hdr.payloadLen = 0;
+    hdr.meta = 0;
+
+    const jsize count = broadcastIps ? env->GetArrayLength(broadcastIps) : 0;
+    for (jsize i = 0; i < count; ++i) {
+      auto jIp = static_cast<jstring>(env->GetObjectArrayElement(broadcastIps, i));
+      if (!jIp) continue;
+      const char* chars = env->GetStringUTFChars(jIp, nullptr);
+      if (chars) {
+        sockaddr_in dst{};
+        dst.sin_family = AF_INET;
+        dst.sin_port = htons(static_cast<uint16_t>(port));
+        if (inet_pton(AF_INET, chars, &dst.sin_addr) == 1) {
+          sendto(fd, &hdr, sizeof(hdr), 0,
+                 reinterpret_cast<const sockaddr*>(&dst), sizeof(dst));
+        }
+        env->ReleaseStringUTFChars(jIp, chars);
+      }
+      env->DeleteLocalRef(jIp);
+    }
+
+    const int64_t deadlineUs =
+        monotonicNowUs() + static_cast<int64_t>(std::max(100, timeoutMs)) * 1000LL;
+    std::vector<std::string> seenKeys;
+    uint8_t rxBuf[512];
+    while (monotonicNowUs() < deadlineUs) {
+      sockaddr_in sender{};
+      socklen_t senderLen = sizeof(sender);
+      ssize_t n = recvfrom(fd, rxBuf, sizeof(rxBuf), 0,
+                           reinterpret_cast<sockaddr*>(&sender), &senderLen);
+      if (n < static_cast<ssize_t>(sizeof(SyncPacketHeader) + sizeof(SyncDiscoverAckPayload))) {
+        continue;
+      }
+
+      SyncPacketHeader rxHdr{};
+      std::memcpy(&rxHdr, rxBuf, sizeof(rxHdr));
+      if (rxHdr.magic != SYNC_PACKET_MAGIC ||
+          rxHdr.version != SYNC_PROTOCOL_VERSION ||
+          rxHdr.packetType != SYNC_PKT_DISCOVER_ACK ||
+          rxHdr.payloadLen < sizeof(SyncDiscoverAckPayload)) {
+        continue;
+      }
+
+      SyncDiscoverAckPayload ack{};
+      std::memcpy(&ack, rxBuf + sizeof(SyncPacketHeader), sizeof(ack));
+
+      char ipStr[INET_ADDRSTRLEN] = {};
+      inet_ntop(AF_INET, &sender.sin_addr, ipStr, sizeof(ipStr));
+      const uint16_t replyPort = ack.hostPort > 0 ? ack.hostPort : static_cast<uint16_t>(port);
+      const std::string key = std::string(ipStr) + ":" + std::to_string(replyPort);
+      if (std::find(seenKeys.begin(), seenKeys.end(), key) != seenKeys.end()) {
+        continue;
+      }
+      seenKeys.push_back(key);
+
+      char safeName[33] = {};
+      std::memcpy(safeName, ack.hostName, 32);
+      safeName[32] = '\0';
+      std::string hostName(safeName);
+      for (char& ch : hostName) {
+        if (ch == '|' || ch == '\n' || ch == '\r') ch = ' ';
+      }
+      if (hostName.empty()) hostName = "SyncTheater Mac";
+
+      results.push_back(
+          std::string(ipStr) + "|" + std::to_string(replyPort) + "|" +
+          hostName + "|" + (ack.isStreaming ? "1" : "0") + "|" +
+          std::to_string(static_cast<int>(ack.nodeCount)));
+    }
+    close(fd);
+  }
+
+  jobjectArray out =
+      env->NewObjectArray(static_cast<jsize>(results.size()), stringClass, nullptr);
+  for (size_t i = 0; i < results.size(); ++i) {
+    jstring s = env->NewStringUTF(results[i].c_str());
+    env->SetObjectArrayElement(out, static_cast<jsize>(i), s);
+    env->DeleteLocalRef(s);
+  }
+  return out;
 }

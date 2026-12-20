@@ -6,11 +6,12 @@ import Testing
 
 @Suite("Phase N0 Core Protocol & UDP Registry")
 struct SyncHostCoreTests {
-  @Test("C header struct sizes match canonical 28-byte header, 8-byte ack, and 12-byte device config")
+  @Test("C header struct sizes match canonical 28-byte header, 8-byte ack, 12-byte device config, and 36-byte discover ack")
   func cHeaderLayout() {
     #expect(MemoryLayout<SyncPacketHeader>.size == 28)
     #expect(MemoryLayout<SyncRegisterAckPayload>.size == 8)
     #expect(MemoryLayout<SyncDeviceConfigPayload>.size == 12)
+    #expect(MemoryLayout<SyncDiscoverAckPayload>.size == 36)
     #expect(SYNC_HEADER_BYTES == 28)
   }
 
@@ -147,6 +148,16 @@ struct SyncHostCoreTests {
     #expect(decodedCfg.highPassEnabled == true)
     #expect(decodedCfg.volumePermille == 750)
     #expect(decodedCfg.latencyOffsetMs == -25)
+
+    server.setLiveStreaming(true)
+    try sendPacket(SyncPacket(packetType: .discover, seq: 9, timestampUs: 900))
+    let discAck = try receivePacket()
+    #expect(discAck.packetType == .discoverAck)
+    let discPayload = try PacketCodec.decodeDiscoverAck(discAck.payload)
+    #expect(discPayload.hostPort == server.boundPort)
+    #expect(discPayload.isStreaming == true)
+    #expect(discPayload.nodeCount == 1)
+    #expect(!discPayload.hostName.isEmpty)
     #expect(server.registry.allNodes().count == 1)
 
     let unregBytes = try PacketCodec.encode(

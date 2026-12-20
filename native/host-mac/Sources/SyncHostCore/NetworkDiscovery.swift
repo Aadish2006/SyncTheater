@@ -1,7 +1,7 @@
 import Darwin
 import Foundation
 
-public struct LanInterfaceCandidate: Sendable, Equatable {
+public struct LanInterfaceCandidate: Sendable, Equatable, Hashable {
   public let interfaceName: String
   public let address: String
   public let priority: Int
