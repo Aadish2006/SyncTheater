@@ -241,4 +241,59 @@ struct SyncHostCoreTests {
     }
     #expect(peak1000 > 0.95)
   }
+
+  @Test("Phase M4 ApkHttpServer serves APK payload over loopback HTTP")
+  func apkHttpServerTest() throws {
+    let tempUrl = FileManager.default.temporaryDirectory
+      .appendingPathComponent("test-synctheater-\(UUID().uuidString).apk")
+    let samplePayload = Data("PK\u{03}\u{04}SYNC_THEATER_TEST_APK_BYTES".utf8)
+    try samplePayload.write(to: tempUrl)
+    defer { try? FileManager.default.removeItem(at: tempUrl) }
+
+    let httpServer = ApkHttpServer(port: 0, apkUrl: tempUrl)
+    try httpServer.start()
+    defer { httpServer.stop() }
+    #expect(httpServer.boundPort > 0)
+
+    let fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)
+    #expect(fd >= 0)
+    defer { close(fd) }
+
+    var addr = sockaddr_in()
+    addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+    addr.sin_family = sa_family_t(AF_INET)
+    addr.sin_port = httpServer.boundPort.bigEndian
+    inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr)
+
+    let connRes = withUnsafePointer(to: &addr) { ptr in
+      ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { saPtr in
+        connect(fd, saPtr, socklen_t(MemoryLayout<sockaddr_in>.size))
+      }
+    }
+    #expect(connRes == 0)
+
+    let req = Data("GET /SyncTheater.apk HTTP/1.1\r\nHost: localhost\r\n\r\n".utf8)
+    _ = req.withUnsafeBytes { raw in
+      send(fd, raw.baseAddress, raw.count, 0)
+    }
+
+    var responseData = Data()
+    var buf = [UInt8](repeating: 0, count: 4096)
+    while true {
+      let n = recv(fd, &buf, buf.count, 0)
+      if n <= 0 { break }
+      responseData.append(contentsOf: buf[0 ..< n])
+    }
+
+    let separator = Data("\r\n\r\n".utf8)
+    let range = responseData.range(of: separator)
+    #expect(range != nil)
+    if let range {
+      let headerStr = String(decoding: responseData[..<range.lowerBound], as: UTF8.self)
+      let body = responseData[range.upperBound...]
+      #expect(headerStr.contains("200 OK"))
+      #expect(headerStr.contains("application/vnd.android.package-archive"))
+      #expect(Data(body) == samplePayload)
+    }
+  }
 }

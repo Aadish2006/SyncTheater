@@ -1,0 +1,3 @@
+/Users/aadish/Desktop/SyncIT/native/client-android/app/.cxx/RelWithDebInfo/4a1n1i3q/arm64-v8a/_deps/opus-subbuild/CMakeFiles/opus-populate.dir
+/Users/aadish/Desktop/SyncIT/native/client-android/app/.cxx/RelWithDebInfo/4a1n1i3q/arm64-v8a/_deps/opus-subbuild/CMakeFiles/edit_cache.dir
+/Users/aadish/Desktop/SyncIT/native/client-android/app/.cxx/RelWithDebInfo/4a1n1i3q/arm64-v8a/_deps/opus-subbuild/CMakeFiles/rebuild_cache.dir

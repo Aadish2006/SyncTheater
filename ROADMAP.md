@@ -51,12 +51,12 @@ Because browser audio pipelines (Android ~128 ms HAL + WebRTC NetEQ jitter buffe
 ### Phase M3: Native macOS Host Control App (`SyncTheaterHost.app`) *(Completed & Verified)*
 - Build a standalone SwiftUI + AppKit `.app` wrapping `SyncHostCore` directly (Menu Bar + Theater Dashboard with matching calm landscape/sheet UI, `CIQRCodeGenerator` QR code, network interface picker, Host mute/lead controls, one-click presets, and per-speaker Role/Volume/HPF/Offset cards + clean TCC System Audio permission bundle).
 
-### Phase M4: Shareable Signed APK, Icons & Local Wi-Fi Installer *(Current Active Phase)*
+### Phase M4: Shareable Signed APK, Icons & Local Wi-Fi Installer *(Implemented — Pending Final Verification)*
 - Add matching Mac + Android app icons, signed multi-ABI (`arm64-v8a` + `armeabi-v7a`) Release APK (`1.0.0-mvp`), built-in HTTP APK share server (`:9001`) with "Get Android App" QR in `SyncTheaterHost.app`, and `INSTALL.md`.
 
 ---
 
-### Phase N4: Windows WASAPI Loopback & Polish *(Post-MVP)*
+### Phase N4: Windows WASAPI Loopback & Polish *(Post-MVP — Next Up)*
 - Add Windows Host capture via **WASAPI Loopback** (`native/host-win`) implementing the exact same `sync_packet.h` UDP Unicast + Opus protocol.
 - Add multi-platform packaging polish.
 

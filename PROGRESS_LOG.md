@@ -449,3 +449,34 @@ Every completed step or milestone is recorded here immediately after completion.
   - Automated: `swift test --package-path native/host-mac -Xswiftc -plugin-path -Xswiftc /Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing` (`6/6` tests passed), `./native/host-mac/scripts/build-mac-app.sh` succeeded (`SyncTheaterHost.app` built & signed), and `open native/host-mac/dist/SyncTheaterHost.app` launched cleanly (`PID 93641`).
   - Local Device Test: Use **SyncTheaterHost.app** (now open on your Mac), click the top-right **QR button** and scan it with Android **SyncTheater -> Scan QR** (or tap **Nearby Hosts**), click **Start Live Stream** (grant audio permission if prompted on first launch), and test **Stereo Pair**, **Movie + HPF**, **Test Pulse**, and per-speaker sliders.
 - **Next Up:** Wait for user verification of Phase M3 (`SyncTheaterHost.app`) before starting **Phase M4: Shareable Signed APK, App Icons & Local Wi-Fi Installer**.
+
+
+### [Step 20] - Phase M4 Implementation: Signed Multi-ABI Release APK, Matching App Icons & Built-in Wi-Fi APK Installer (2026-12-20 19:15)
+- **Goal:** Package SyncTheater into a polished, easily shareable Mac + Android MVP with matching app icons, a signed `1.0.0-mvp` multi-ABI Android Release APK, zero-USB HTTP APK sharing (`:9001`) built right into `SyncTheaterHost.app`, and `INSTALL.md`.
+- **Files Created/Modified:**
+  - `.gitignore`
+  - `ROADMAP.md`
+  - `PROGRESS_LOG.md`
+  - `INSTALL.md`
+  - `native/client-android/app/build.gradle.kts`
+  - `native/client-android/app/src/main/AndroidManifest.xml`
+  - `native/client-android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml`
+  - `native/client-android/app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml`
+  - `native/client-android/app/src/main/res/drawable/ic_launcher_background.xml`
+  - `native/client-android/app/src/main/res/drawable/ic_launcher_foreground.xml`
+  - `native/client-android/scripts/build-android-release.sh`
+  - `native/host-mac/Sources/SyncHostCore/ApkHttpServer.swift`
+  - `native/host-mac/Tests/SyncHostCoreTests/SyncHostCoreTests.swift`
+  - `native/host-mac/Sources/SyncTheaterHost/Info.plist`
+  - `native/host-mac/Sources/SyncTheaterHost/SyncHostViewModel.swift`
+  - `native/host-mac/Sources/SyncTheaterHost/SyncTheaterHostApp.swift`
+  - `native/host-mac/scripts/generate-mac-icon.swift`
+  - `native/host-mac/scripts/build-mac-app.sh`
+- **Key Technical Decisions:**
+  - Built matching vector/CoreGraphics icons (Deep Pine `#283C3E` + Coral `#EE9B8C` / Sky `#A2CFDC` sound arcs + Mint `#84C38B` speaker medallion) for both Android Adaptive Icons and macOS `AppIcon.icns`.
+  - Configured signed multi-ABI (`arm64-v8a` + `armeabi-v7a`) Android Release builds (`1.0.0-mvp`) via `build-android-release.sh` (auto-generating a gitignored local release keystore if absent and outputting `native/client-android/dist/SyncTheater-1.0.0-mvp.apk`, compiled with release CMake optimizations for `libopus`).
+  - Built `ApkHttpServer` (`port 9001`) directly into `SyncHostCore` and bundled `Resources/SyncTheater.apk` inside `SyncTheaterHost.app` so friends scan the **Get Android App** QR with any phone camera, download `SyncTheater.apk` over Wi-Fi, install, and join immediately.
+- **How to Verify:**
+  - Automated: `./native/client-android/scripts/build-android-release.sh` built `SyncTheater-1.0.0-mvp.apk` (`41M`, signed), `swift test` passed `7/7` tests (including `ApkHttpServer`), `./native/host-mac/scripts/build-mac-app.sh` generated `AppIcon.icns` and bundled `Resources/SyncTheater.apk` into `SyncTheaterHost.app`, and `curl -sI http://127.0.0.1:9001/SyncTheater.apk` returned `200 OK` (`Content-Length: 42616658`).
+  - Local Party Test: Open `SyncTheaterHost.app` on your Mac, tap the top-right **QR** button, switch to **Get Android App**, scan with a friend's phone camera (or open `http://<MAC_IP>:9001/` in Chrome), download & install `SyncTheater.apk`, then connect and play live synced audio.
+- **Next Up:** Wait for user verification of the Mac + Android MVP install/share flow before starting **Phase N4: Windows WASAPI Loopback**.

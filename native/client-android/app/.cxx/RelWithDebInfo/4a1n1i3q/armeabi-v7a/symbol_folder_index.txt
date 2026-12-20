@@ -1,0 +1,1 @@
+/Users/aadish/Desktop/SyncIT/native/client-android/app/build/intermediates/cxx/RelWithDebInfo/4a1n1i3q/obj/armeabi-v7a

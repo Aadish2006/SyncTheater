@@ -4,6 +4,11 @@ import Foundation
 import SwiftUI
 import SyncHostCore
 
+public enum QrShareMode: String, CaseIterable, Hashable {
+  case joinRoom = "Join Room"
+  case getAndroidApp = "Get Android App"
+}
+
 @MainActor
 public final class SyncHostViewModel: ObservableObject {
   @Published public var selectedAddress: String
@@ -14,11 +19,15 @@ public final class SyncHostViewModel: ObservableObject {
   @Published public var startupError: String?
   @Published public var pulseStatusText: String?
   @Published public var showQrSheet: Bool = false
+  @Published public var qrMode: QrShareMode = .joinRoom
+  @Published public var apkShareAvailable: Bool = false
+  @Published public var apkPort: UInt16 = 9001
 
   public let port: UInt16
   private let tonePlayer = HostTonePlayer()
   private var server: UdpHostServer?
   private var coordinator: LiveStreamCoordinator?
+  private var apkServer: ApkHttpServer?
   private var refreshTimer: Timer?
 
   public init(port: UInt16 = UInt16(SYNC_DEFAULT_PORT)) {
@@ -30,7 +39,15 @@ public final class SyncHostViewModel: ObservableObject {
   }
 
   public var joinDeepLink: String {
-    "synctheater://\(selectedAddress):\(port)"
+    "synctheater://\(selectedAddress):\(activePort)"
+  }
+
+  public var apkShareLink: String {
+    "http://\(selectedAddress):\(apkPort)/"
+  }
+
+  public var activeQrPayload: String {
+    (qrMode == .getAndroidApp && apkShareAvailable) ? apkShareLink : joinDeepLink
   }
 
   public var activePort: UInt16 {
@@ -67,9 +84,31 @@ public final class SyncHostViewModel: ObservableObject {
           self?.refreshNodes()
         }
       }
+
+      if let apkUrl = locateBundledOrDevApk() {
+        let http = ApkHttpServer(port: 9001, apkUrl: apkUrl)
+        try? http.start()
+        if http.boundPort > 0 {
+          self.apkServer = http
+          self.apkPort = http.boundPort
+          self.apkShareAvailable = true
+        }
+      }
     } catch {
       startupError = "Could not start UDP/\(port) or audio engine: \(error.localizedDescription)"
     }
+  }
+
+  private func locateBundledOrDevApk() -> URL? {
+    var candidates: [URL] = []
+    if let resUrl = Bundle.main.resourceURL {
+      candidates.append(resUrl.appendingPathComponent("SyncTheater.apk"))
+    }
+    let cwd = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+    candidates.append(cwd.appendingPathComponent("native/client-android/dist/SyncTheater-1.0.0-mvp.apk"))
+    candidates.append(cwd.appendingPathComponent("client-android/dist/SyncTheater-1.0.0-mvp.apk"))
+    candidates.append(cwd.appendingPathComponent("dist/SyncTheater.apk"))
+    return candidates.first { FileManager.default.fileExists(atPath: $0.path) }
   }
 
   public func shutdown() {
@@ -78,6 +117,7 @@ public final class SyncHostViewModel: ObservableObject {
     coordinator?.stop()
     tonePlayer.stop()
     server?.stop()
+    apkServer?.stop()
   }
 
   public func refreshNetwork() {
@@ -228,8 +268,8 @@ public final class SyncHostViewModel: ObservableObject {
   public func copyJoinLinkToClipboard() {
     let pb = NSPasteboard.general
     pb.clearContents()
-    pb.setString("synctheater://\(selectedAddress):\(activePort)", forType: .string)
-    pulseStatusText = "Copied synctheater://\(selectedAddress):\(activePort)"
+    pb.setString(activeQrPayload, forType: .string)
+    pulseStatusText = "Copied \(activeQrPayload)"
   }
 
   public func openAudioPrivacySettings() {

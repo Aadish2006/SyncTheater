@@ -162,7 +162,7 @@ struct HostDashboardView: View {
           if vm.showQrSheet {
             VStack(spacing: 10) {
               HStack {
-                Text("Scan in Android SyncTheater")
+                Text(vm.qrMode == .getAndroidApp ? "Install Android App via Wi-Fi" : "Scan in Android SyncTheater")
                   .font(.system(size: 14, weight: .bold, design: .serif))
                   .foregroundColor(SyncMacColors.inkDark)
                 Spacer()
@@ -173,11 +173,27 @@ struct HostDashboardView: View {
                 .buttonStyle(.link)
               }
 
-              QrCodeView(payload: "synctheater://\(vm.selectedAddress):\(vm.activePort)")
+              if vm.apkShareAvailable {
+                Picker("QR Mode", selection: $vm.qrMode) {
+                  ForEach(QrShareMode.allCases, id: \.self) { mode in
+                    Text(mode.rawValue).tag(mode)
+                  }
+                }
+                .pickerStyle(.segmented)
+              }
 
-              Text("synctheater://\(vm.selectedAddress):\(vm.activePort)")
+              QrCodeView(payload: vm.activeQrPayload)
+
+              Text(vm.activeQrPayload)
                 .font(.system(size: 12, weight: .medium, design: .monospaced))
                 .foregroundColor(SyncMacColors.inkSecondary)
+
+              if vm.qrMode == .getAndroidApp && vm.apkShareAvailable {
+                Text("Scan with any Android Camera app to download & install SyncTheater.apk over Wi-Fi.")
+                  .font(.system(size: 11.5))
+                  .foregroundColor(SyncMacColors.inkSecondary)
+                  .multilineTextAlignment(.center)
+              }
             }
             .padding(16)
             .frame(maxWidth: .infinity)

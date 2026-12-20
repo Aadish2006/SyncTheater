@@ -1,0 +1,21 @@
+# ninja log v5
+0	76	1797774026217914027	opus-populate-prefix/src/opus-populate-stamp/opus-populate-mkdir	ece8ec5f88ff4729
+0	76	1797774026217914027	/Users/aadish/Desktop/SyncIT/native/client-android/app/.cxx/RelWithDebInfo/4a1n1i3q/armeabi-v7a/_deps/opus-subbuild/opus-populate-prefix/src/opus-populate-stamp/opus-populate-mkdir	ece8ec5f88ff4729
+76	11152	1797774037293411962	opus-populate-prefix/src/opus-populate-stamp/opus-populate-download	747f6885882be5df
+76	11152	1797774037293411962	/Users/aadish/Desktop/SyncIT/native/client-android/app/.cxx/RelWithDebInfo/4a1n1i3q/armeabi-v7a/_deps/opus-subbuild/opus-populate-prefix/src/opus-populate-stamp/opus-populate-download	747f6885882be5df
+11152	11255	0	opus-populate-prefix/src/opus-populate-stamp/opus-populate-update	5bf36c70340463a5
+11152	11255	0	/Users/aadish/Desktop/SyncIT/native/client-android/app/.cxx/RelWithDebInfo/4a1n1i3q/armeabi-v7a/_deps/opus-subbuild/opus-populate-prefix/src/opus-populate-stamp/opus-populate-update	5bf36c70340463a5
+11255	11293	1797774037434847956	opus-populate-prefix/src/opus-populate-stamp/opus-populate-patch	e74c16da6dd74f96
+11255	11293	1797774037434847956	/Users/aadish/Desktop/SyncIT/native/client-android/app/.cxx/RelWithDebInfo/4a1n1i3q/armeabi-v7a/_deps/opus-subbuild/opus-populate-prefix/src/opus-populate-stamp/opus-populate-patch	e74c16da6dd74f96
+11294	11328	1797774037470025912	opus-populate-prefix/src/opus-populate-stamp/opus-populate-configure	f102ced86fa54347
+11294	11328	1797774037470025912	/Users/aadish/Desktop/SyncIT/native/client-android/app/.cxx/RelWithDebInfo/4a1n1i3q/armeabi-v7a/_deps/opus-subbuild/opus-populate-prefix/src/opus-populate-stamp/opus-populate-configure	f102ced86fa54347
+11328	11410	1797774037533144869	opus-populate-prefix/src/opus-populate-stamp/opus-populate-build	b91abf12d92ab6d6
+11328	11410	1797774037533144869	/Users/aadish/Desktop/SyncIT/native/client-android/app/.cxx/RelWithDebInfo/4a1n1i3q/armeabi-v7a/_deps/opus-subbuild/opus-populate-prefix/src/opus-populate-stamp/opus-populate-build	b91abf12d92ab6d6
+11410	11487	1797774037628839448	opus-populate-prefix/src/opus-populate-stamp/opus-populate-install	d9533f160a5c5116
+11410	11487	1797774037628839448	/Users/aadish/Desktop/SyncIT/native/client-android/app/.cxx/RelWithDebInfo/4a1n1i3q/armeabi-v7a/_deps/opus-subbuild/opus-populate-prefix/src/opus-populate-stamp/opus-populate-install	d9533f160a5c5116
+11493	11532	1797774037673399363	opus-populate-prefix/src/opus-populate-stamp/opus-populate-test	c0073f74c59c43c0
+11493	11532	1797774037673399363	/Users/aadish/Desktop/SyncIT/native/client-android/app/.cxx/RelWithDebInfo/4a1n1i3q/armeabi-v7a/_deps/opus-subbuild/opus-populate-prefix/src/opus-populate-stamp/opus-populate-test	c0073f74c59c43c0
+11532	11584	1797774037724879902	CMakeFiles/opus-populate-complete	e8490b68dc95376
+11532	11584	1797774037724879902	opus-populate-prefix/src/opus-populate-stamp/opus-populate-done	e8490b68dc95376
+11532	11584	1797774037724879902	/Users/aadish/Desktop/SyncIT/native/client-android/app/.cxx/RelWithDebInfo/4a1n1i3q/armeabi-v7a/_deps/opus-subbuild/CMakeFiles/opus-populate-complete	e8490b68dc95376
+11532	11584	1797774037724879902	/Users/aadish/Desktop/SyncIT/native/client-android/app/.cxx/RelWithDebInfo/4a1n1i3q/armeabi-v7a/_deps/opus-subbuild/opus-populate-prefix/src/opus-populate-stamp/opus-populate-done	e8490b68dc95376
