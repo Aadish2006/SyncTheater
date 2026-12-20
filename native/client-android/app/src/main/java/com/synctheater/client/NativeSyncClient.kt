@@ -22,6 +22,10 @@ class NativeSyncClient(
     nativeStop()
   }
 
+  fun setManualOffsetMs(offsetMs: Int) {
+    nativeSetManualOffsetMs(offsetMs)
+  }
+
   // Invoked from C++ UDP worker thread via JNI
   @Suppress("unused")
   fun onNativeStatus(
@@ -36,4 +40,5 @@ class NativeSyncClient(
 
   private external fun nativeStart(hostIp: String, port: Int, label: String): Boolean
   private external fun nativeStop()
+  private external fun nativeSetManualOffsetMs(offsetMs: Int)
 }

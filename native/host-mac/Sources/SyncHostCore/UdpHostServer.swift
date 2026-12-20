@@ -26,6 +26,7 @@ public final class UdpHostServer: @unchecked Sendable {
   private var readSource: DispatchSourceRead?
   private var evictionTimer: DispatchSourceTimer?
   private var toneSeq: UInt32 = 1
+  private var configSeq: UInt32 = 1
   private let ioQueue = DispatchQueue(label: "synctheater.udp.host", qos: .userInteractive)
   private let onEvent: (@Sendable (HostEvent) -> Void)?
 
@@ -170,6 +171,28 @@ public final class UdpHostServer: @unchecked Sendable {
   }
 
   @discardableResult
+  public func sendDeviceConfig(to nodeId: UInt32) -> RegisteredNode? {
+    guard let node = registry.node(forNodeId: nodeId) else {
+      return nil
+    }
+    sendDeviceConfig(for: node)
+    return node
+  }
+
+  private func sendDeviceConfig(for node: RegisteredNode, timestampUs: Int64 = MonotonicClock.nowUs()) {
+    let seq = configSeq
+    configSeq &+= 1
+    let packet = SyncPacket(
+      packetType: .deviceConfig,
+      nodeId: node.nodeId,
+      seq: seq,
+      timestampUs: timestampUs,
+      payload: PacketCodec.encodeDeviceConfig(node.config)
+    )
+    sendPacket(packet, to: node.endpoint)
+  }
+
+  @discardableResult
   public func sendPacket(_ packet: SyncPacket, to endpoint: UdpEndpoint) -> Bool {
     guard socketFd >= 0 else { return false }
     guard let data = try? PacketCodec.encode(packet) else { return false }
@@ -256,6 +279,7 @@ public final class UdpHostServer: @unchecked Sendable {
         payload: ackPayload
       )
       sendPacket(ackPacket, to: endpoint)
+      sendDeviceConfig(for: node, timestampUs: nowUs)
       onEvent?(.nodeRegistered(node, isNew: isNew))
 
     case .heartbeat:
@@ -271,6 +295,7 @@ public final class UdpHostServer: @unchecked Sendable {
           timestampUs: nowUs
         )
         sendPacket(ack, to: endpoint)
+        sendDeviceConfig(for: node, timestampUs: nowUs)
         onEvent?(.nodeHeartbeat(node))
       }
 

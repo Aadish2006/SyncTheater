@@ -84,11 +84,28 @@ typedef struct SyncPongPayload {
  * Payload carried inside SYNC_PKT_TEST_TONE (8 bytes).
  * Header.timestampUs carries targetPlayTimeUs in Host monotonic microseconds.
  */
+typedef enum SyncSpeakerRole {
+  SYNC_ROLE_FULL = 0,
+  SYNC_ROLE_LEFT = 1,
+  SYNC_ROLE_RIGHT = 2,
+  SYNC_ROLE_REAR_LEFT = 3,
+  SYNC_ROLE_REAR_RIGHT = 4
+} SyncSpeakerRole;
+
 typedef struct SyncTestTonePayload {
   uint16_t frequencyHz;
   uint16_t durationMs;
   uint32_t reserved;
 } SyncTestTonePayload;
+
+typedef struct SyncDeviceConfigPayload {
+  uint8_t speakerRole;       // SyncSpeakerRole (0..4)
+  uint8_t highPassEnabled;   // 0 = off, 1 = 2nd-order Butterworth HPF
+  uint16_t highPassCutoffHz; // e.g., 220 Hz
+  uint16_t volumePermille;   // 0..1000 (1000 = 100%)
+  int16_t latencyOffsetMs;   // -150..+150 ms
+  uint32_t reserved;
+} SyncDeviceConfigPayload;
 
 #pragma pack(pop)
 
@@ -101,6 +118,8 @@ static_assert(sizeof(SyncPongPayload) == 16,
               "SyncPongPayload must be exactly 16 bytes");
 static_assert(sizeof(SyncTestTonePayload) == 8,
               "SyncTestTonePayload must be exactly 8 bytes");
+static_assert(sizeof(SyncDeviceConfigPayload) == 12,
+              "SyncDeviceConfigPayload must be exactly 12 bytes");
 #elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
 _Static_assert(sizeof(SyncPacketHeader) == SYNC_HEADER_BYTES,
                "SyncPacketHeader must be exactly 28 bytes");
@@ -110,6 +129,8 @@ _Static_assert(sizeof(SyncPongPayload) == 16,
                "SyncPongPayload must be exactly 16 bytes");
 _Static_assert(sizeof(SyncTestTonePayload) == 8,
                "SyncTestTonePayload must be exactly 8 bytes");
+_Static_assert(sizeof(SyncDeviceConfigPayload) == 12,
+               "SyncDeviceConfigPayload must be exactly 12 bytes");
 #endif
 
 #ifdef __cplusplus

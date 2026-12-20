@@ -6,10 +6,11 @@ import Testing
 
 @Suite("Phase N0 Core Protocol & UDP Registry")
 struct SyncHostCoreTests {
-  @Test("C header struct sizes match canonical 28-byte header and 8-byte ack")
+  @Test("C header struct sizes match canonical 28-byte header, 8-byte ack, and 12-byte device config")
   func cHeaderLayout() {
     #expect(MemoryLayout<SyncPacketHeader>.size == 28)
     #expect(MemoryLayout<SyncRegisterAckPayload>.size == 8)
+    #expect(MemoryLayout<SyncDeviceConfigPayload>.size == 12)
     #expect(SYNC_HEADER_BYTES == 28)
   }
 
@@ -85,7 +86,16 @@ struct SyncHostCoreTests {
     dest.sin_port = server.boundPort.bigEndian
     inet_pton(AF_INET, "127.0.0.1", &dest.sin_addr)
 
-    func sendAndReceive(_ packet: SyncPacket) throws -> SyncPacket {
+    func receivePacket() throws -> SyncPacket {
+      var rxBuf = [UInt8](repeating: 0, count: 1500)
+      let got = rxBuf.withUnsafeMutableBytes { raw in
+        recvfrom(clientFd, raw.baseAddress, raw.count, 0, nil, nil)
+      }
+      #expect(got >= 28)
+      return try PacketCodec.decode(Data(rxBuf[0 ..< got]))
+    }
+
+    func sendPacket(_ packet: SyncPacket) throws {
       let bytes = try PacketCodec.encode(packet)
       let sent = bytes.withUnsafeBytes { raw in
         withUnsafePointer(to: &dest) { ptr in
@@ -95,29 +105,48 @@ struct SyncHostCoreTests {
         }
       }
       #expect(sent == bytes.count)
-
-      var rxBuf = [UInt8](repeating: 0, count: 1500)
-      let got = rxBuf.withUnsafeMutableBytes { raw in
-        recvfrom(clientFd, raw.baseAddress, raw.count, 0, nil, nil)
-      }
-      #expect(got >= 28)
-      return try PacketCodec.decode(Data(rxBuf[0 ..< got]))
     }
 
-    let regAck = try sendAndReceive(
+    try sendPacket(
       SyncPacket(packetType: .register, seq: 1, timestampUs: 100, payload: Data("Galaxy-S24".utf8))
     )
+    let regAck = try receivePacket()
     #expect(regAck.packetType == .registerAck)
     let ackPayload = try PacketCodec.decodeRegisterAck(regAck.payload)
     #expect(ackPayload.assignedNodeId == 1)
     #expect(ackPayload.heartbeatIntervalMs == 2000)
     #expect(ackPayload.heartbeatTimeoutMs == 6000)
 
-    let hbAck = try sendAndReceive(
+    let regCfg = try receivePacket()
+    #expect(regCfg.packetType == .deviceConfig)
+    #expect(try PacketCodec.decodeDeviceConfig(regCfg.payload) == DeviceConfigData())
+
+    try sendPacket(
       SyncPacket(packetType: .heartbeat, nodeId: ackPayload.assignedNodeId, seq: 2, timestampUs: 200)
     )
+    let hbAck = try receivePacket()
     #expect(hbAck.packetType == .heartbeatAck)
     #expect(hbAck.nodeId == 1)
+
+    let hbCfg = try receivePacket()
+    #expect(hbCfg.packetType == .deviceConfig)
+
+    let updated = server.registry.updateConfig(nodeId: 1) {
+      $0.speakerRole = .left
+      $0.highPassEnabled = true
+      $0.volumePermille = 750
+      $0.latencyOffsetMs = -25
+    }
+    #expect(updated?.config.speakerRole == .left)
+    server.sendDeviceConfig(to: 1)
+
+    let pushedCfg = try receivePacket()
+    #expect(pushedCfg.packetType == .deviceConfig)
+    let decodedCfg = try PacketCodec.decodeDeviceConfig(pushedCfg.payload)
+    #expect(decodedCfg.speakerRole == .left)
+    #expect(decodedCfg.highPassEnabled == true)
+    #expect(decodedCfg.volumePermille == 750)
+    #expect(decodedCfg.latencyOffsetMs == -25)
     #expect(server.registry.allNodes().count == 1)
 
     let unregBytes = try PacketCodec.encode(
@@ -158,5 +187,47 @@ struct SyncHostCoreTests {
       encoder.pushAudio(interleavedStereo: ptr.baseAddress!, frameCount: 1024, inputSampleRate: 44_100)
     }
     #expect(out44.count >= 2)
+  }
+
+  @Test("Phase N3 SpatialAudioProcessor channel mix, volume scaling, and 220Hz Butterworth HPF")
+  func spatialDspTest() {
+    #expect(SpatialAudioProcessor.mixStereo(left: 0.8, right: 0.2, role: .full) == (0.8, 0.2))
+    #expect(SpatialAudioProcessor.mixStereo(left: 0.8, right: 0.2, role: .left) == (0.8, 0.8))
+    #expect(SpatialAudioProcessor.mixStereo(left: 0.8, right: 0.2, role: .right) == (0.2, 0.2))
+    let rl = SpatialAudioProcessor.mixStereo(left: 1.0, right: 0.0, role: .rearLeft)
+    #expect(abs(rl.0 - 0.85) < 0.0001 && abs(rl.1 - 0.85) < 0.0001)
+
+    var processor = SpatialAudioProcessor(
+      config: DeviceConfigData(
+        speakerRole: .full,
+        highPassEnabled: true,
+        highPassCutoffHz: 220,
+        volumePermille: 1000,
+        latencyOffsetMs: 0
+      ),
+      sampleRate: 48_000.0
+    )
+
+    // Measure steady-state peak on 60 Hz bass vs 1000 Hz mids
+    var peak60: Float = 0
+    for i in 0 ..< 4800 {
+      let s = Float(sin(2.0 * Double.pi * 60.0 * Double(i) / 48_000.0))
+      let (outL, _) = processor.processSample(left: s, right: s)
+      if i >= 2400 {
+        peak60 = max(peak60, abs(outL))
+      }
+    }
+    #expect(peak60 < 0.12)
+
+    processor.resetFilterState()
+    var peak1000: Float = 0
+    for i in 0 ..< 4800 {
+      let s = Float(sin(2.0 * Double.pi * 1000.0 * Double(i) / 48_000.0))
+      let (outL, _) = processor.processSample(left: s, right: s)
+      if i >= 2400 {
+        peak1000 = max(peak1000, abs(outL))
+      }
+    }
+    #expect(peak1000 > 0.95)
   }
 }

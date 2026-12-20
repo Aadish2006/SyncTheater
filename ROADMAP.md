@@ -34,10 +34,10 @@ Because browser audio pipelines (Android ~128 ms HAL + WebRTC NetEQ jitter buffe
 - Encode 10 ms stereo Opus frames (`libopus`), stamp each packet with `targetPlayTimeUs`, and fan out via UDP Unicast to all registered nodes.
 - Decode Opus in Android C++ NDK and render directly inside Oboe's high-priority audio callback ring buffer with continuous drift correction (`< 2 ms` ignore, micro-resampling/nudging for `2–15 ms`, hard resync for `> 15 ms`).
 
-### Phase N3: Spatial Home Theater & Per-Device Calibration *(Current Active Phase — Awaiting Approval)*
-- Add per-node spatial channel roles (`FULL`, `LEFT`, `RIGHT`, `REAR-LEFT`, `REAR-RIGHT`), per-device gain/volume, optional high-pass EQ for phone speakers, and per-device hardware latency offset calibration.
+### Phase N3: Spatial Home Theater & Per-Device Calibration *(Implemented — Pending Acoustic Verification)*
+- Add per-node spatial channel roles (`FULL`, `LEFT`, `RIGHT`, `REAR-LEFT`, `REAR-RIGHT`), per-device gain/volume, optional 220 Hz 2nd-order Butterworth high-pass EQ for phone speakers, and per-device hardware latency offset calibration (`SYNC_PKT_DEVICE_CONFIG` pushed from Host + on-device `-150..+150 ms` Android fine-tune slider).
 
-### Phase N4: Windows WASAPI Loopback & Polish
+### Phase N4: Windows WASAPI Loopback & Polish *(Next Up)*
 - Add Windows Host capture via **WASAPI Loopback** (`native/host-win`) implementing the exact same `sync_packet.h` UDP Unicast + Opus protocol.
 - Add automatic network/sleep recovery, clean node timeout/reconnection UX, and packaging polish.
 

@@ -327,3 +327,30 @@ Every completed step or milestone is recorded here immediately after completion.
   - Run `pkill -f SyncHostCLI; swift run --package-path native/host-mac SyncHostCLI` in macOS **Terminal.app**.
   - Click **Run ▶** in Android Studio to deploy the updated Android build, connect to your Mac's Wi-Fi IP (`en0`) or Tailscale IP (`9000`), and press **`s` + Enter** in `Terminal.app`.
 - **Next Up:** Wait for user confirmation of smooth, pause-free Phase N2 live streaming before planning **Phase N3: Spatial Home Theater & Per-Device Calibration**.
+
+
+### [Step 15] - Phase N3 Implementation: Spatial Channel Routing, 220 Hz Butterworth HPF & Per-Device Offset Calibration (2026-12-20 16:42)
+- **Goal:** Implement per-device spatial channel assignment (`FULL`, `LEFT`, `RIGHT`, `REAR-LEFT`, `REAR-RIGHT`), volume scaling (`0..100%`), optional 220 Hz 2nd-order Butterworth high-pass filtering (HPF) for phone speakers, and per-device `-150..+150 ms` latency calibration across macOS Host and Android NDK Client.
+- **Files Created/Modified:**
+  - `native/protocol/sync_packet.h`
+  - `native/host-mac/Sources/SyncHostCore/PacketCodec.swift`
+  - `native/host-mac/Sources/SyncHostCore/NodeRegistry.swift`
+  - `native/host-mac/Sources/SyncHostCore/UdpHostServer.swift`
+  - `native/host-mac/Sources/SyncHostCore/SpatialAudioProcessor.swift`
+  - `native/host-mac/Sources/SyncHostCore/HostTonePlayer.swift`
+  - `native/host-mac/Sources/SyncHostCLI/main.swift`
+  - `native/host-mac/Tests/SyncHostCoreTests/SyncHostCoreTests.swift`
+  - `native/client-android/app/src/main/cpp/sync_client.cpp`
+  - `native/client-android/app/src/main/java/com/synctheater/client/NativeSyncClient.kt`
+  - `native/client-android/app/src/main/java/com/synctheater/client/MainActivity.kt`
+  - `ROADMAP.md`
+  - `PROGRESS_LOG.md`
+- **Key Technical Decisions:**
+  - Added `SyncSpeakerRole` (`0=FULL..4=REAR_RIGHT`) and a packed 12-byte `SyncDeviceConfigPayload` (`SYNC_PKT_DEVICE_CONFIG = 0x30`, verified via compile-time `_Static_assert` / `static_assert`) to `sync_packet.h`.
+  - Stored per-node `DeviceConfigData` inside `NodeRegistry` and pushed `DEVICE_CONFIG` both immediately on CLI edits and alongside `REGISTER_ACK` / `HEARTBEAT_ACK` so dropped UDP packets or reconnecting phones automatically converge on the Host's configured role/EQ/offset.
+  - Built a lock-free Direct Form II Transposed stereo 2nd-order Butterworth HPF (`220 Hz`, `Q = 1/sqrt(2)`) and stereo matrix mixer matching SyncTheater's Phase 3 routing (`FULL` stereo, `LEFT`/`RIGHT` mono mirror on both drivers, `REAR-LEFT`/`REAR-RIGHT` at `0.85x`) on both `HostTonePlayer.swift` and Android `AAudioLivePlayer::OnAudioReady` (`sync_client.cpp`).
+  - Added `nodes`, `role <id|host> <role>`, `vol <id|host> <0..100>`, `hpf <id|host> <on|off>`, and `offset <id> <-150..150>` interactive commands to `SyncHostCLI`, plus a persisted `-150..+150 ms` **Speaker Delay Fine-Tune** slider and live `Role`/`Vol`/`HPF`/`HostOff` readout on `MainActivity.kt`.
+- **How to Verify:**
+  - Automated: `clang -std=c11 -fsyntax-only native/protocol/sync_packet.h && clang++ -std=c++20 -x c++-header -fsyntax-only native/protocol/sync_packet.h`, `swift package --package-path native/host-mac clean && swift test --package-path native/host-mac && swift build --package-path native/host-mac --product SyncHostCLI` (6/6 tests pass), and NDK `aarch64-linux-android28-clang++ -std=c++20 -Wall -Wextra -fsyntax-only native/client-android/app/src/main/cpp/sync_client.cpp`.
+  - Local Device Test: Restart `SyncHostCLI` in `Terminal.app`, click **Run ▶** in Android Studio on your Motorola phone, connect & press `s` + Enter, then test `nodes`, `role 1 left`, `hpf 1 on`, `vol 1 70`, `offset 1 -20`, and the phone's `-150..+150 ms` fine-tune slider.
+- **Next Up:** Wait for user verification of Phase N3 spatial roles, HPF bass cut, and fine-tune calibration before starting **Phase N4: Windows WASAPI Loopback & Polish**.

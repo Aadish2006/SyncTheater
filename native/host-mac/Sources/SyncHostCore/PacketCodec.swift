@@ -78,6 +78,63 @@ public struct TestToneData: Sendable, Equatable {
   }
 }
 
+public enum SpeakerRole: UInt8, Sendable, Equatable {
+  case full = 0
+  case left = 1
+  case right = 2
+  case rearLeft = 3
+  case rearRight = 4
+
+  public var displayName: String {
+    switch self {
+    case .full: return "FULL"
+    case .left: return "LEFT"
+    case .right: return "RIGHT"
+    case .rearLeft: return "REAR-LEFT"
+    case .rearRight: return "REAR-RIGHT"
+    }
+  }
+
+  public init?(cliName: String) {
+    switch cliName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+    case "full", "stereo", "f":
+      self = .full
+    case "left", "l":
+      self = .left
+    case "right", "r":
+      self = .right
+    case "rear-left", "rear_left", "rearleft", "rl":
+      self = .rearLeft
+    case "rear-right", "rear_right", "rearright", "rr":
+      self = .rearRight
+    default:
+      return nil
+    }
+  }
+}
+
+public struct DeviceConfigData: Sendable, Equatable {
+  public var speakerRole: SpeakerRole
+  public var highPassEnabled: Bool
+  public var highPassCutoffHz: UInt16
+  public var volumePermille: UInt16
+  public var latencyOffsetMs: Int16
+
+  public init(
+    speakerRole: SpeakerRole = .full,
+    highPassEnabled: Bool = false,
+    highPassCutoffHz: UInt16 = 220,
+    volumePermille: UInt16 = 1000,
+    latencyOffsetMs: Int16 = 0
+  ) {
+    self.speakerRole = speakerRole
+    self.highPassEnabled = highPassEnabled
+    self.highPassCutoffHz = highPassCutoffHz
+    self.volumePermille = min(volumePermille, 1000)
+    self.latencyOffsetMs = max(-150, min(150, latencyOffsetMs))
+  }
+}
+
 public enum PacketCodecError: Error, Equatable {
   case bufferTooSmall
   case invalidMagic
@@ -209,6 +266,36 @@ public enum PacketCodec {
     return TestToneData(
       frequencyHz: readLE(data, offset: 0),
       durationMs: readLE(data, offset: 2)
+    )
+  }
+
+  public static func encodeDeviceConfig(_ config: DeviceConfigData) -> Data {
+    var data = Data(capacity: 12)
+    data.append(config.speakerRole.rawValue)
+    data.append(config.highPassEnabled ? 1 : 0)
+    appendLE(config.highPassCutoffHz, to: &data)
+    appendLE(min(config.volumePermille, 1000), to: &data)
+    appendLE(max(-150, min(150, config.latencyOffsetMs)), to: &data)
+    appendLE(UInt32(0), to: &data)
+    return data
+  }
+
+  public static func decodeDeviceConfig(_ data: Data) throws -> DeviceConfigData {
+    guard data.count >= 12 else {
+      throw PacketCodecError.truncatedPayload
+    }
+    let rawRole = data[data.startIndex]
+    let role = SpeakerRole(rawValue: rawRole) ?? .full
+    let hpfEnabled = data[data.startIndex + 1] != 0
+    let cutoff: UInt16 = readLE(data, offset: 2)
+    let vol: UInt16 = readLE(data, offset: 4)
+    let offsetMs: Int16 = readLE(data, offset: 6)
+    return DeviceConfigData(
+      speakerRole: role,
+      highPassEnabled: hpfEnabled,
+      highPassCutoffHz: cutoff,
+      volumePermille: vol,
+      latencyOffsetMs: offsetMs
     )
   }
 

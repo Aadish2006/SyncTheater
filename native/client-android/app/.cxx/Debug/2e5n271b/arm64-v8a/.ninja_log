@@ -150,3 +150,5 @@
 5	118	1797762288513051003	_deps/opus-build/CMakeFiles/opus.dir/src/mlp_data.c.o	740d5629c7dfa922
 8	1864	1797763854567848733	CMakeFiles/synctheater_native.dir/sync_client.cpp.o	36734212b285cd8
 1864	2009	1797763854714878384	/Users/aadish/Desktop/SyncIT/native/client-android/app/build/intermediates/cxx/Debug/2e5n271b/obj/arm64-v8a/libsynctheater_native.so	1b7fa99711ac012f
+7	1707	1797766394756790059	CMakeFiles/synctheater_native.dir/sync_client.cpp.o	36734212b285cd8
+1707	1860	1797766394915783711	/Users/aadish/Desktop/SyncIT/native/client-android/app/build/intermediates/cxx/Debug/2e5n271b/obj/arm64-v8a/libsynctheater_native.so	1b7fa99711ac012f

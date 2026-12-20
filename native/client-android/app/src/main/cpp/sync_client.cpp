@@ -41,6 +41,65 @@ struct SyncSample {
   int64_t offsetUs;
 };
 
+struct DeviceAudioConfig {
+  uint8_t speakerRole = SYNC_ROLE_FULL;
+  bool highPassEnabled = false;
+  uint16_t highPassCutoffHz = 220;
+  uint16_t volumePermille = 1000;
+  int16_t serverOffsetMs = 0;
+};
+
+struct StereoBiquad {
+  float b0 = 1.0f;
+  float b1 = 0.0f;
+  float b2 = 0.0f;
+  float a1 = 0.0f;
+  float a2 = 0.0f;
+  float z1L = 0.0f;
+  float z2L = 0.0f;
+  float z1R = 0.0f;
+  float z2R = 0.0f;
+
+  void ConfigureHighPass(double cutoffHz, double sampleRate) {
+    const double clamped = std::clamp(cutoffHz, 20.0, sampleRate * 0.45);
+    const double w0 = 2.0 * kPi * clamped / sampleRate;
+    const double cosW0 = std::cos(w0);
+    const double sinW0 = std::sin(w0);
+    const double q = std::sqrt(0.5);
+    const double alpha = sinW0 / (2.0 * q);
+    const double a0 = 1.0 + alpha;
+
+    b0 = static_cast<float>(((1.0 + cosW0) * 0.5) / a0);
+    b1 = static_cast<float>((-(1.0 + cosW0)) / a0);
+    b2 = static_cast<float>(((1.0 + cosW0) * 0.5) / a0);
+    a1 = static_cast<float>((-2.0 * cosW0) / a0);
+    a2 = static_cast<float>((1.0 - alpha) / a0);
+  }
+
+  void Reset() {
+    z1L = 0.0f;
+    z2L = 0.0f;
+    z1R = 0.0f;
+    z2R = 0.0f;
+  }
+};
+
+const char* SpeakerRoleName(uint8_t role) {
+  switch (role) {
+    case SYNC_ROLE_LEFT:
+      return "LEFT";
+    case SYNC_ROLE_RIGHT:
+      return "RIGHT";
+    case SYNC_ROLE_REAR_LEFT:
+      return "REAR-LEFT";
+    case SYNC_ROLE_REAR_RIGHT:
+      return "REAR-RIGHT";
+    case SYNC_ROLE_FULL:
+    default:
+      return "FULL";
+  }
+}
+
 class AAudioLivePlayer {
  public:
   ~AAudioLivePlayer() { Stop(); }
@@ -89,6 +148,12 @@ class AAudioLivePlayer {
     hasOpusSeq_ = false;
     renderedSamples_ = 0;
     lastCallbackUs_ = monotonicNowUs();
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      hpf_.ConfigureHighPass(static_cast<double>(config_.highPassCutoffHz),
+                             static_cast<double>(sampleRate_));
+      hpf_.Reset();
+    }
 
     if (AAudioStream_requestStart(stream) != AAUDIO_OK) {
       AAudioStream_close(stream);
@@ -104,16 +169,56 @@ class AAudioLivePlayer {
   int32_t SampleRate() const { return sampleRate_; }
   double LastDriftMs() const { return lastDriftMs_.load(); }
 
+  void SetManualOffsetMs(int32_t offsetMs) {
+    manualOffsetMs_.store(std::clamp<int32_t>(offsetMs, -150, 150));
+  }
+
+  int32_t ManualOffsetMs() const { return manualOffsetMs_.load(); }
+
+  void UpdateDeviceConfig(const SyncDeviceConfigPayload& payload) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const bool prevHpf = config_.highPassEnabled;
+    const uint16_t prevCutoff = config_.highPassCutoffHz;
+
+    config_.speakerRole = payload.speakerRole <= SYNC_ROLE_REAR_RIGHT
+                              ? payload.speakerRole
+                              : SYNC_ROLE_FULL;
+    config_.highPassEnabled = payload.highPassEnabled != 0;
+    config_.highPassCutoffHz =
+        payload.highPassCutoffHz >= 20 ? payload.highPassCutoffHz : 220;
+    config_.volumePermille = std::min<uint16_t>(payload.volumePermille, 1000);
+    config_.serverOffsetMs =
+        std::clamp<int16_t>(payload.latencyOffsetMs, -150, 150);
+
+    if (config_.highPassCutoffHz != prevCutoff ||
+        (!prevHpf && config_.highPassEnabled)) {
+      hpf_.ConfigureHighPass(static_cast<double>(config_.highPassCutoffHz),
+                             static_cast<double>(sampleRate_));
+      hpf_.Reset();
+    } else if (!config_.highPassEnabled && prevHpf) {
+      hpf_.Reset();
+    }
+  }
+
+  DeviceAudioConfig CurrentConfig() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return config_;
+  }
+
   void SchedulePulse(int64_t targetHostTimeUs, int64_t clockOffsetUs,
                      uint16_t frequencyHz, uint16_t durationMs) {
-    const int64_t targetLocalUs = targetHostTimeUs - clockOffsetUs;
+    std::lock_guard<std::mutex> lock(mutex_);
+    const int64_t totalOffsetUs =
+        (static_cast<int64_t>(config_.serverOffsetMs) +
+         static_cast<int64_t>(manualOffsetMs_.load())) *
+        1000LL;
+    const int64_t targetLocalUs = targetHostTimeUs - clockOffsetUs + totalOffsetUs;
     const int64_t delayUs = std::max<int64_t>(0, targetLocalUs - monotonicNowUs());
     const int64_t delaySamples =
         (delayUs * static_cast<int64_t>(sampleRate_)) / 1000000LL;
     const int64_t totalSamples =
         (static_cast<int64_t>(durationMs) * static_cast<int64_t>(sampleRate_)) / 1000LL;
 
-    std::lock_guard<std::mutex> lock(mutex_);
     pulseStartSample_ = renderedSamples_ + delaySamples;
     pulseTotalSamples_ = totalSamples;
     pulseFreqHz_ = static_cast<double>(frequencyHz);
@@ -187,8 +292,16 @@ class AAudioLivePlayer {
       pcmPtr = resampled.data();
     }
 
+    int64_t serverOffsetUs = 0;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      serverOffsetUs = static_cast<int64_t>(config_.serverOffsetMs) * 1000LL;
+    }
+    const int64_t manualOffsetUs =
+        static_cast<int64_t>(manualOffsetMs_.load()) * 1000LL;
     const int64_t nowUs = monotonicNowUs();
-    const int64_t targetLocalUs = targetHostTimeUs - clockOffsetUs;
+    const int64_t targetLocalUs =
+        targetHostTimeUs - clockOffsetUs + serverOffsetUs + manualOffsetUs;
     const int64_t hwLatUs = hwLatencyUs_.load();
     const int64_t effectiveDelayUs = (targetLocalUs - nowUs) - hwLatUs;
 
@@ -318,8 +431,58 @@ class AAudioLivePlayer {
         sampleR += pulse;
       }
 
-      out[i * 2] = static_cast<int16_t>(std::clamp(sampleL, -32768, 32767));
-      out[i * 2 + 1] = static_cast<int16_t>(std::clamp(sampleR, -32768, 32767));
+      const float rawL = static_cast<float>(sampleL);
+      const float rawR = static_cast<float>(sampleR);
+      float mixL = rawL;
+      float mixR = rawR;
+      switch (self->config_.speakerRole) {
+        case SYNC_ROLE_LEFT:
+          mixL = rawL;
+          mixR = rawL;
+          break;
+        case SYNC_ROLE_RIGHT:
+          mixL = rawR;
+          mixR = rawR;
+          break;
+        case SYNC_ROLE_REAR_LEFT:
+          mixL = rawL * 0.85f;
+          mixR = rawL * 0.85f;
+          break;
+        case SYNC_ROLE_REAR_RIGHT:
+          mixL = rawR * 0.85f;
+          mixR = rawR * 0.85f;
+          break;
+        case SYNC_ROLE_FULL:
+        default:
+          break;
+      }
+
+      const float gain =
+          static_cast<float>(std::min<uint16_t>(self->config_.volumePermille, 1000)) /
+          1000.0f;
+      float procL = mixL * gain;
+      float procR = mixR * gain;
+
+      if (self->config_.highPassEnabled) {
+        const float yL = self->hpf_.b0 * procL + self->hpf_.z1L;
+        self->hpf_.z1L =
+            self->hpf_.b1 * procL - self->hpf_.a1 * yL + self->hpf_.z2L;
+        self->hpf_.z2L = self->hpf_.b2 * procL - self->hpf_.a2 * yL;
+        procL = yL;
+
+        const float yR = self->hpf_.b0 * procR + self->hpf_.z1R;
+        self->hpf_.z1R =
+            self->hpf_.b1 * procR - self->hpf_.a1 * yR + self->hpf_.z2R;
+        self->hpf_.z2R = self->hpf_.b2 * procR - self->hpf_.a2 * yR;
+        procR = yR;
+      }
+
+      const int32_t clampedL =
+          std::clamp(static_cast<int32_t>(std::llround(procL)), -32768, 32767);
+      const int32_t clampedR =
+          std::clamp(static_cast<int32_t>(std::llround(procR)), -32768, 32767);
+      out[i * 2] = static_cast<int16_t>(clampedL);
+      out[i * 2 + 1] = static_cast<int16_t>(clampedR);
     }
 
     return AAUDIO_CALLBACK_RESULT_CONTINUE;
@@ -340,6 +503,9 @@ class AAudioLivePlayer {
   int64_t pulseStartSample_ = 0;
   int64_t pulseTotalSamples_ = 0;
   double pulseFreqHz_ = 880.0;
+  DeviceAudioConfig config_{};
+  StereoBiquad hpf_{};
+  std::atomic<int32_t> manualOffsetMs_{0};
   std::atomic<int64_t> hwLatencyUs_{15000};
   std::atomic<double> lastDriftMs_{0.0};
 };
@@ -416,6 +582,10 @@ class UdpClientSession {
     }
   }
 
+  void SetManualOffsetMs(int32_t offsetMs) {
+    livePlayer_.SetManualOffsetMs(offsetMs);
+  }
+
  private:
   void SendControlPacket(SyncPacketType type, uint32_t nodeId, uint32_t seq,
                          const void* payload, uint16_t payloadLen,
@@ -459,8 +629,17 @@ class UdpClientSession {
     if (mid != nullptr) {
       char driftBuf[32];
       std::snprintf(driftBuf, sizeof(driftBuf), "%+.1f", livePlayer_.LastDriftMs());
+      const DeviceAudioConfig cfg = livePlayer_.CurrentConfig();
+      const std::string hpfStr =
+          cfg.highPassEnabled
+              ? (std::to_string(cfg.highPassCutoffHz) + "Hz")
+              : "OFF";
       const std::string fullStatus =
           std::string(status) + " · " + audioInfo_ +
+          "\nRole=" + SpeakerRoleName(cfg.speakerRole) +
+          " · Vol=" + std::to_string(cfg.volumePermille / 10) + "%" +
+          " · HPF=" + hpfStr +
+          " · HostOff=" + std::to_string(cfg.serverOffsetMs) + "ms" +
           " · opus=" + std::to_string(opusFramesReceived_) +
           " · drift=" + driftBuf + "ms";
       jstring jStatus = env->NewStringUTF(fullStatus.c_str());
@@ -604,6 +783,14 @@ class UdpClientSession {
           std::memcpy(&tone, rxBuf.data() + sizeof(SyncPacketHeader), sizeof(tone));
           livePlayer_.SchedulePulse(hdr.timestampUs, clockOffsetUs_,
                                     tone.frequencyHz, tone.durationMs);
+        } else if (hdr.packetType == SYNC_PKT_DEVICE_CONFIG &&
+                   hdr.payloadLen >= sizeof(SyncDeviceConfigPayload)) {
+          SyncDeviceConfigPayload cfg{};
+          std::memcpy(&cfg, rxBuf.data() + sizeof(SyncPacketHeader), sizeof(cfg));
+          livePlayer_.UpdateDeviceConfig(cfg);
+          NotifyStatus(isSynced_ ? "configured" : "connected", nodeId_, hbAcks,
+                       lastMedianRttMs_,
+                       static_cast<double>(clockOffsetUs_) / 1000.0);
         } else if (hdr.packetType == SYNC_PKT_AUDIO_OPUS &&
                    hdr.payloadLen > 0 && isSynced_) {
           livePlayer_.EnqueueOpusPacket(
@@ -667,4 +854,10 @@ Java_com_synctheater_client_NativeSyncClient_nativeStart(
 extern "C" JNIEXPORT void JNICALL
 Java_com_synctheater_client_NativeSyncClient_nativeStop(JNIEnv*, jobject) {
   gSession.Stop();
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_synctheater_client_NativeSyncClient_nativeSetManualOffsetMs(
+    JNIEnv*, jobject, jint offsetMs) {
+  gSession.SetManualOffsetMs(static_cast<int32_t>(offsetMs));
 }

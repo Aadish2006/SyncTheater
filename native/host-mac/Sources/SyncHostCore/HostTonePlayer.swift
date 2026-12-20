@@ -23,9 +23,16 @@ public final class HostTonePlayer: @unchecked Sendable {
   private var expectedNextLiveWriteSample: Int64?
   private var isLiveMuted = false
 
+  // Phase N3 Host spatial mix + HPF + volume
+  private var spatialProcessor: SpatialAudioProcessor
+
   public init() {
     self.liveLeftRing = [Float](repeating: 0, count: liveCapacityFrames)
     self.liveRightRing = [Float](repeating: 0, count: liveCapacityFrames)
+    self.spatialProcessor = SpatialAudioProcessor(
+      config: DeviceConfigData(),
+      sampleRate: sampleRate
+    )
   }
 
   public func start() throws {
@@ -59,6 +66,10 @@ public final class HostTonePlayer: @unchecked Sendable {
         var outR = muted ? 0.0 as Float : self.liveRightRing[ringIdx]
         self.liveLeftRing[ringIdx] = 0
         self.liveRightRing[ringIdx] = 0
+
+        if !muted {
+          (outL, outR) = self.spatialProcessor.processSample(left: outL, right: outR)
+        }
 
         if pulseTotal > 0 && absSample >= pulseStart && absSample < pulseStart + pulseTotal {
           let offset = absSample - pulseStart
@@ -97,7 +108,31 @@ public final class HostTonePlayer: @unchecked Sendable {
   public func setLiveMuted(_ muted: Bool) {
     lock.lock()
     isLiveMuted = muted
+    if muted {
+      spatialProcessor.resetFilterState()
+    }
     lock.unlock()
+  }
+
+  public func setSpatialConfig(_ config: DeviceConfigData) {
+    lock.lock()
+    spatialProcessor.update(config: config)
+    lock.unlock()
+  }
+
+  public func currentSpatialConfig() -> DeviceConfigData {
+    lock.lock()
+    defer { lock.unlock() }
+    return spatialProcessor.config
+  }
+
+  public func updateSpatialConfig(_ mutate: (inout DeviceConfigData) -> Void) -> DeviceConfigData {
+    lock.lock()
+    var updated = spatialProcessor.config
+    mutate(&updated)
+    spatialProcessor.update(config: updated)
+    lock.unlock()
+    return updated
   }
 
   public func clearLiveBuffer() {

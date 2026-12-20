@@ -22,6 +22,7 @@ public struct RegisteredNode: Sendable, Equatable {
   public let registeredAtUs: Int64
   public var lastSeenUs: Int64
   public var heartbeatCount: UInt64
+  public var config: DeviceConfigData = DeviceConfigData()
 }
 
 /// Thread-safe registry of UDP Unicast guest endpoints and heartbeat liveness.
@@ -122,5 +123,27 @@ public final class NodeRegistry: @unchecked Sendable {
     lock.lock()
     defer { lock.unlock() }
     return nodesByEndpoint.values.sorted { $0.nodeId < $1.nodeId }
+  }
+
+  public func node(forNodeId nodeId: UInt32) -> RegisteredNode? {
+    lock.lock()
+    defer { lock.unlock() }
+    return nodesByEndpoint.values.first { $0.nodeId == nodeId }
+  }
+
+  @discardableResult
+  public func updateConfig(
+    nodeId: UInt32,
+    _ mutate: (inout DeviceConfigData) -> Void
+  ) -> RegisteredNode? {
+    lock.lock()
+    defer { lock.unlock() }
+    guard let match = nodesByEndpoint.first(where: { $0.value.nodeId == nodeId }) else {
+      return nil
+    }
+    var updated = match.value
+    mutate(&updated.config)
+    nodesByEndpoint[match.key] = updated
+    return updated
   }
 }
