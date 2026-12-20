@@ -257,3 +257,26 @@ Every completed step or milestone is recorded here immediately after completion.
   - `swift build --package-path native/host-mac --product SyncHostCLI && swift test --package-path native/host-mac` (4/4 tests in `SyncHostCoreTests` pass).
   - Run `swift run --package-path native/host-mac SyncHostCLI` to display the detected LAN IP:9000 and observe live `JOINED` / `HEARTBEAT` / `LEFT` / `TIMEOUT` logs.
 - **Next Up:** Wait for user confirmation after verifying `SyncHostCLI` (and optionally opening `native/client-android` in Android Studio once NDK + CMake are installed) before starting **Phase N1: UDP Clock Sync & Timed Pulse Test**.
+
+### [Step 12] - Phase N1 Implementation: UDP Clock Sync (15-Ping NTP) & Timed Pulse (AVAudioEngine + AAudio) (2026-12-20 15:27)
+- **Goal:** Implement microsecond NTP-style clock synchronization over UDP Unicast and a synchronized 880 Hz, 250 ms timed pulse test across the macOS Host (`AVAudioEngine`) and Android Client (`AAudio` low-latency).
+- **Files Created/Modified:**
+  - `native/protocol/sync_packet.h`
+  - `native/host-mac/Sources/SyncHostCore/PacketCodec.swift`
+  - `native/host-mac/Sources/SyncHostCore/UdpHostServer.swift`
+  - `native/host-mac/Sources/SyncHostCore/HostTonePlayer.swift`
+  - `native/host-mac/Sources/SyncHostCLI/main.swift`
+  - `native/client-android/app/src/main/cpp/CMakeLists.txt`
+  - `native/client-android/app/src/main/cpp/sync_client.cpp`
+  - `native/client-android/app/src/main/java/com/synctheater/client/NativeSyncClient.kt`
+  - `native/client-android/app/src/main/java/com/synctheater/client/MainActivity.kt`
+  - `ROADMAP.md`
+  - `PROGRESS_LOG.md`
+- **Key Technical Decisions:**
+  - Added `SyncPongPayload` (16 bytes) and `SyncTestTonePayload` (8 bytes) to `sync_packet.h`, with `SyncPacketHeader.timestampUs` carrying `clientSendUs` / `targetPlayTimeUs`.
+  - Built `HostTonePlayer` on macOS using `AVAudioEngine` + `AVAudioSourceNode` (48 kHz stereo, 5 ms fade-in/out) and `AAudioTonePlayer` on Android using NDK `<aaudio/AAudio.h>` (`AAUDIO_PERFORMANCE_MODE_LOW_LATENCY`, 48 kHz stereo) so both devices schedule pulses directly in their native audio render callbacks.
+  - Implemented 15-ping `SYNC_PING` bursts (30 ms spacing, top 30% RTT outliers trimmed, median offset, plus 5s background refresh) inside `sync_client.cpp`, surfacing live `Median RTT` and `Clock Offset` on `MainActivity.kt`.
+- **How to Verify:**
+  - Run `swift run --package-path native/host-mac SyncHostCLI` on your Mac.
+  - Rebuild and run `native/client-android` on your Motorola phone in Android Studio, connect to your Mac's IP:9000, wait ~0.5s for `Status: synced`, then press **`p` + Enter** in `SyncHostCLI` to hear Mac + phone play one clean 880 Hz pulse with zero echo.
+- **Next Up:** Wait for user confirmation of the Phase N1 acoustic pulse test before planning **Phase N2: Core Audio Process Tap + 10 ms Opus + Oboe/AAudio Streaming**.

@@ -71,6 +71,25 @@ typedef struct SyncRegisterAckPayload {
   uint16_t heartbeatTimeoutMs;
 } SyncRegisterAckPayload;
 
+/**
+ * Payload returned inside SYNC_PKT_SYNC_PONG (16 bytes).
+ * Header.timestampUs carries the client's original clientSendUs.
+ */
+typedef struct SyncPongPayload {
+  int64_t serverReceiveUs;
+  int64_t serverSendUs;
+} SyncPongPayload;
+
+/**
+ * Payload carried inside SYNC_PKT_TEST_TONE (8 bytes).
+ * Header.timestampUs carries targetPlayTimeUs in Host monotonic microseconds.
+ */
+typedef struct SyncTestTonePayload {
+  uint16_t frequencyHz;
+  uint16_t durationMs;
+  uint32_t reserved;
+} SyncTestTonePayload;
+
 #pragma pack(pop)
 
 #if defined(__cplusplus)
@@ -78,11 +97,19 @@ static_assert(sizeof(SyncPacketHeader) == SYNC_HEADER_BYTES,
               "SyncPacketHeader must be exactly 28 bytes");
 static_assert(sizeof(SyncRegisterAckPayload) == 8,
               "SyncRegisterAckPayload must be exactly 8 bytes");
+static_assert(sizeof(SyncPongPayload) == 16,
+              "SyncPongPayload must be exactly 16 bytes");
+static_assert(sizeof(SyncTestTonePayload) == 8,
+              "SyncTestTonePayload must be exactly 8 bytes");
 #elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
 _Static_assert(sizeof(SyncPacketHeader) == SYNC_HEADER_BYTES,
                "SyncPacketHeader must be exactly 28 bytes");
 _Static_assert(sizeof(SyncRegisterAckPayload) == 8,
                "SyncRegisterAckPayload must be exactly 8 bytes");
+_Static_assert(sizeof(SyncPongPayload) == 16,
+               "SyncPongPayload must be exactly 16 bytes");
+_Static_assert(sizeof(SyncTestTonePayload) == 8,
+               "SyncTestTonePayload must be exactly 8 bytes");
 #endif
 
 #ifdef __cplusplus

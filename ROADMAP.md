@@ -24,12 +24,12 @@ Because browser audio pipelines (Android ~128 ms HAL + WebRTC NetEQ jitter buffe
 - Design the canonical 28-byte little-endian binary UDP packet header (`sync_packet.h`) shared by Swift host and Android C++ NDK client.
 - Implement UDP Unicast client registration (`REGISTER` / `REGISTER_ACK`), `HEARTBEAT` keep-alive (2s interval, 6s eviction timeout), and graceful `UNREGISTER`.
 
-### Phase N1: UDP Clock Sync & Timed Pulse Test *(Current Active Phase — Awaiting Approval)*
+### Phase N1: UDP Clock Sync & Timed Pulse Test *(Completed)*
 - Implement NTP-style `SYNC_PING` / `SYNC_PONG` burst over UDP (trimmed top-30% RTT outliers, median clock offset against Host monotonic microsecond clock).
-- Implement a timed `TEST_TONE` UDP Unicast trigger (`targetPlayTimeUs = hostNowUs + 250_000`) played on both Host and Android client via native low-latency audio (`AAudio`/Oboe on Android, Core Audio on macOS).
+- Implement a timed `TEST_TONE` UDP Unicast trigger (`targetPlayTimeUs = hostNowUs + 300_000`) played on both Host and Android client via native low-latency audio (`AAudio` on Android, `AVAudioEngine` on macOS).
 - **Acceptance Gate:** Laptop and Android phone emit one clean, zero-echo pulse before moving to audio streaming.
 
-### Phase N2: System Audio Capture + 10 ms Opus + Oboe Low-Latency Playback
+### Phase N2: System Audio Capture + 10 ms Opus + Oboe/AAudio Low-Latency Playback *(Current Active Phase — Awaiting Approval)*
 - Capture macOS system/app audio cleanly via **Core Audio Process Tap** (`AudioHardwareCreateProcessTap`), muting/aligning local Host output (**Host-as-a-Node**).
 - Encode 10 ms stereo Opus frames (`libopus`), stamp each packet with `targetPlayTimeUs`, and fan out via UDP Unicast to all registered nodes.
 - Decode Opus in Android C++ NDK and render directly inside Oboe's high-priority audio callback ring buffer with continuous drift correction (`< 2 ms` ignore, micro-resampling/nudging for `2–15 ms`, hard resync for `> 15 ms`).

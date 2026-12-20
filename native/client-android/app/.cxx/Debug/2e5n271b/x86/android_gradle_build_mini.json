@@ -1,0 +1,27 @@
+{
+  "buildFiles": [
+    "/Users/aadish/Desktop/SyncIT/native/client-android/app/src/main/cpp/CMakeLists.txt"
+  ],
+  "cleanCommandsComponents": [
+    [
+      "/Users/aadish/Library/Android/sdk/cmake/3.22.1/bin/ninja",
+      "-C",
+      "/Users/aadish/Desktop/SyncIT/native/client-android/app/.cxx/Debug/2e5n271b/x86",
+      "clean"
+    ]
+  ],
+  "buildTargetsCommandComponents": [
+    "/Users/aadish/Library/Android/sdk/cmake/3.22.1/bin/ninja",
+    "-C",
+    "/Users/aadish/Desktop/SyncIT/native/client-android/app/.cxx/Debug/2e5n271b/x86",
+    "{LIST_OF_TARGETS_TO_BUILD}"
+  ],
+  "libraries": {
+    "synctheater_native::@6890427a1f51a3e7e1df": {
+      "artifactName": "synctheater_native",
+      "abi": "x86",
+      "output": "/Users/aadish/Desktop/SyncIT/native/client-android/app/build/intermediates/cxx/Debug/2e5n271b/obj/x86/libsynctheater_native.so",
+      "runtimeFiles": []
+    }
+  }
+}

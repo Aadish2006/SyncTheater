@@ -14,8 +14,10 @@ target_include_directories(
 )
 
 find_library(log-lib log)
+find_library(aaudio-lib aaudio)
 
 target_link_libraries(
   synctheater_native
   ${log-lib}
+  ${aaudio-lib}
 )

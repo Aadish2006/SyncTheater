@@ -58,6 +58,26 @@ public struct RegisterAckData: Sendable, Equatable {
   }
 }
 
+public struct SyncPongData: Sendable, Equatable {
+  public var serverReceiveUs: Int64
+  public var serverSendUs: Int64
+
+  public init(serverReceiveUs: Int64, serverSendUs: Int64) {
+    self.serverReceiveUs = serverReceiveUs
+    self.serverSendUs = serverSendUs
+  }
+}
+
+public struct TestToneData: Sendable, Equatable {
+  public var frequencyHz: UInt16
+  public var durationMs: UInt16
+
+  public init(frequencyHz: UInt16 = 880, durationMs: UInt16 = 250) {
+    self.frequencyHz = frequencyHz
+    self.durationMs = durationMs
+  }
+}
+
 public enum PacketCodecError: Error, Equatable {
   case bufferTooSmall
   case invalidMagic
@@ -154,6 +174,41 @@ public enum PacketCodec {
       assignedNodeId: readLE(data, offset: 0),
       heartbeatIntervalMs: readLE(data, offset: 4),
       heartbeatTimeoutMs: readLE(data, offset: 6)
+    )
+  }
+
+  public static func encodeSyncPong(_ pong: SyncPongData) -> Data {
+    var data = Data(capacity: 16)
+    appendLE(pong.serverReceiveUs, to: &data)
+    appendLE(pong.serverSendUs, to: &data)
+    return data
+  }
+
+  public static func decodeSyncPong(_ data: Data) throws -> SyncPongData {
+    guard data.count >= 16 else {
+      throw PacketCodecError.truncatedPayload
+    }
+    return SyncPongData(
+      serverReceiveUs: readLE(data, offset: 0),
+      serverSendUs: readLE(data, offset: 8)
+    )
+  }
+
+  public static func encodeTestTone(_ tone: TestToneData) -> Data {
+    var data = Data(capacity: 8)
+    appendLE(tone.frequencyHz, to: &data)
+    appendLE(tone.durationMs, to: &data)
+    appendLE(UInt32(0), to: &data)
+    return data
+  }
+
+  public static func decodeTestTone(_ data: Data) throws -> TestToneData {
+    guard data.count >= 8 else {
+      throw PacketCodecError.truncatedPayload
+    }
+    return TestToneData(
+      frequencyHz: readLE(data, offset: 0),
+      durationMs: readLE(data, offset: 2)
     )
   }
 

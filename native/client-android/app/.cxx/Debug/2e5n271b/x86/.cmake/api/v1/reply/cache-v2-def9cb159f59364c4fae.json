@@ -11,7 +11,7 @@
 				}
 			],
 			"type" : "UNINITIALIZED",
-			"value" : "arm64-v8a"
+			"value" : "x86"
 		},
 		{
 			"name" : "ANDROID_NDK",
@@ -35,7 +35,7 @@
 				}
 			],
 			"type" : "UNINITIALIZED",
-			"value" : "android-26"
+			"value" : "android-28"
 		},
 		{
 			"name" : "CMAKE_ADDR2LINE",
@@ -63,7 +63,7 @@
 				}
 			],
 			"type" : "UNINITIALIZED",
-			"value" : "arm64-v8a"
+			"value" : "x86"
 		},
 		{
 			"name" : "CMAKE_ANDROID_NDK",
@@ -151,7 +151,7 @@
 				}
 			],
 			"type" : "INTERNAL",
-			"value" : "/Users/aadish/Desktop/SyncIT/native/client-android/app/.cxx/Debug/5k3c5t5d/arm64-v8a"
+			"value" : "/Users/aadish/Desktop/SyncIT/native/client-android/app/.cxx/Debug/2e5n271b/x86"
 		},
 		{
 			"name" : "CMAKE_CACHE_MAJOR_VERSION",
@@ -719,7 +719,7 @@
 				}
 			],
 			"type" : "UNINITIALIZED",
-			"value" : "/Users/aadish/Desktop/SyncIT/native/client-android/app/build/intermediates/cxx/Debug/5k3c5t5d/obj/arm64-v8a"
+			"value" : "/Users/aadish/Desktop/SyncIT/native/client-android/app/build/intermediates/cxx/Debug/2e5n271b/obj/x86"
 		},
 		{
 			"name" : "CMAKE_LINKER",
@@ -991,7 +991,7 @@
 				}
 			],
 			"type" : "UNINITIALIZED",
-			"value" : "/Users/aadish/Desktop/SyncIT/native/client-android/app/build/intermediates/cxx/Debug/5k3c5t5d/obj/arm64-v8a"
+			"value" : "/Users/aadish/Desktop/SyncIT/native/client-android/app/build/intermediates/cxx/Debug/2e5n271b/obj/x86"
 		},
 		{
 			"name" : "CMAKE_SHARED_LINKER_FLAGS",
@@ -1223,7 +1223,7 @@
 				}
 			],
 			"type" : "UNINITIALIZED",
-			"value" : "26"
+			"value" : "28"
 		},
 		{
 			"name" : "CMAKE_TOOLCHAIN_FILE",
@@ -1231,10 +1231,10 @@
 			[
 				{
 					"name" : "HELPSTRING",
-					"value" : "No help, variable specified on the command line."
+					"value" : "The CMake toolchain file"
 				}
 			],
-			"type" : "UNINITIALIZED",
+			"type" : "FILEPATH",
 			"value" : "/Users/aadish/Library/Android/sdk/ndk/27.0.12077973/build/cmake/android.toolchain.cmake"
 		},
 		{
@@ -1266,6 +1266,18 @@
 			"value" : "FALSE"
 		},
 		{
+			"name" : "aaudio-lib",
+			"properties" : 
+			[
+				{
+					"name" : "HELPSTRING",
+					"value" : "Path to a library."
+				}
+			],
+			"type" : "FILEPATH",
+			"value" : "/Users/aadish/Library/Android/sdk/ndk/27.0.12077973/toolchains/llvm/prebuilt/darwin-x86_64/sysroot/usr/lib/i686-linux-android/28/libaaudio.so"
+		},
+		{
 			"name" : "log-lib",
 			"properties" : 
 			[
@@ -1275,7 +1287,7 @@
 				}
 			],
 			"type" : "FILEPATH",
-			"value" : "/Users/aadish/Library/Android/sdk/ndk/27.0.12077973/toolchains/llvm/prebuilt/darwin-x86_64/sysroot/usr/lib/aarch64-linux-android/26/liblog.so"
+			"value" : "/Users/aadish/Library/Android/sdk/ndk/27.0.12077973/toolchains/llvm/prebuilt/darwin-x86_64/sysroot/usr/lib/i686-linux-android/28/liblog.so"
 		},
 		{
 			"name" : "synctheater_native_BINARY_DIR",
@@ -1287,7 +1299,7 @@
 				}
 			],
 			"type" : "STATIC",
-			"value" : "/Users/aadish/Desktop/SyncIT/native/client-android/app/.cxx/Debug/5k3c5t5d/arm64-v8a"
+			"value" : "/Users/aadish/Desktop/SyncIT/native/client-android/app/.cxx/Debug/2e5n271b/x86"
 		},
 		{
 			"name" : "synctheater_native_IS_TOP_LEVEL",

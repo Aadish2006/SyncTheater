@@ -25,6 +25,7 @@ public final class UdpHostServer: @unchecked Sendable {
   private var socketFd: Int32 = -1
   private var readSource: DispatchSourceRead?
   private var evictionTimer: DispatchSourceTimer?
+  private var toneSeq: UInt32 = 1
   private let ioQueue = DispatchQueue(label: "synctheater.udp.host", qos: .userInteractive)
   private let onEvent: (@Sendable (HostEvent) -> Void)?
 
@@ -112,6 +113,33 @@ public final class UdpHostServer: @unchecked Sendable {
         socketFd = -1
       }
     }
+  }
+
+  @discardableResult
+  public func broadcastTestTone(
+    leadTimeUs: Int64 = 300_000,
+    frequencyHz: UInt16 = 880,
+    durationMs: UInt16 = 250
+  ) -> (targetPlayTimeUs: Int64, nodeCount: Int) {
+    let targetPlayTimeUs = MonotonicClock.nowUs() + leadTimeUs
+    let payload = PacketCodec.encodeTestTone(
+      TestToneData(frequencyHz: frequencyHz, durationMs: durationMs)
+    )
+    let nodes = registry.allNodes()
+    let seq = toneSeq
+    toneSeq &+= 1
+
+    for node in nodes {
+      let packet = SyncPacket(
+        packetType: .testTone,
+        nodeId: node.nodeId,
+        seq: seq,
+        timestampUs: targetPlayTimeUs,
+        payload: payload
+      )
+      sendPacket(packet, to: node.endpoint)
+    }
+    return (targetPlayTimeUs, nodes.count)
   }
 
   @discardableResult
@@ -223,6 +251,22 @@ public final class UdpHostServer: @unchecked Sendable {
       if let removed = registry.unregister(endpoint: endpoint, nodeId: packet.nodeId) {
         onEvent?(.nodeUnregistered(removed))
       }
+
+    case .syncPing:
+      let pongPayload = PacketCodec.encodeSyncPong(
+        SyncPongData(
+          serverReceiveUs: nowUs,
+          serverSendUs: MonotonicClock.nowUs()
+        )
+      )
+      let pong = SyncPacket(
+        packetType: .syncPong,
+        nodeId: packet.nodeId,
+        seq: packet.seq,
+        timestampUs: packet.timestampUs,
+        payload: pongPayload
+      )
+      sendPacket(pong, to: endpoint)
 
     default:
       break

@@ -1,7 +1,13 @@
 package com.synctheater.client
 
 class NativeSyncClient(
-  private val onStatusChanged: (status: String, nodeId: Int, heartbeatAcks: Long) -> Unit,
+  private val onStatusChanged: (
+    status: String,
+    nodeId: Int,
+    heartbeatAcks: Long,
+    rttMs: Double,
+    offsetMs: Double,
+  ) -> Unit,
 ) {
   companion object {
     init {
@@ -18,8 +24,14 @@ class NativeSyncClient(
 
   // Invoked from C++ UDP worker thread via JNI
   @Suppress("unused")
-  fun onNativeStatus(status: String, nodeId: Int, heartbeatAcks: Long) {
-    onStatusChanged(status, nodeId, heartbeatAcks)
+  fun onNativeStatus(
+    status: String,
+    nodeId: Int,
+    heartbeatAcks: Long,
+    rttMs: Double,
+    offsetMs: Double,
+  ) {
+    onStatusChanged(status, nodeId, heartbeatAcks, rttMs, offsetMs)
   }
 
   private external fun nativeStart(hostIp: String, port: Int, label: String): Boolean

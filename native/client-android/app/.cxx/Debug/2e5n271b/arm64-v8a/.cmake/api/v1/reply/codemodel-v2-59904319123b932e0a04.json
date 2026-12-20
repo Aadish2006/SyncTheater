@@ -39,7 +39,7 @@
 				{
 					"directoryIndex" : 0,
 					"id" : "synctheater_native::@6890427a1f51a3e7e1df",
-					"jsonFile" : "target-synctheater_native-Debug-668f7539c44a642fafef.json",
+					"jsonFile" : "target-synctheater_native-Debug-c02b3968ed24385dbc18.json",
 					"name" : "synctheater_native",
 					"projectIndex" : 0
 				}
@@ -49,7 +49,7 @@
 	"kind" : "codemodel",
 	"paths" : 
 	{
-		"build" : "/Users/aadish/Desktop/SyncIT/native/client-android/app/.cxx/Debug/5k3c5t5d/arm64-v8a",
+		"build" : "/Users/aadish/Desktop/SyncIT/native/client-android/app/.cxx/Debug/2e5n271b/arm64-v8a",
 		"source" : "/Users/aadish/Desktop/SyncIT/native/client-android/app/src/main/cpp"
 	},
 	"version" : 

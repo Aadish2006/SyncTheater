@@ -1,0 +1,5 @@
+# ninja log v5
+0	4862	1797761093689965905	CMakeFiles/synctheater_native.dir/sync_client.cpp.o	94ea2ef9fd162239
+4870	5223	1797761094060220920	/Users/aadish/Desktop/SyncIT/native/client-android/app/build/intermediates/cxx/Debug/2e5n271b/obj/arm64-v8a/libsynctheater_native.so	eedeba984746080f
+3	1045	1797761449277857759	CMakeFiles/synctheater_native.dir/sync_client.cpp.o	94ea2ef9fd162239
+1045	1161	1797761449399173491	/Users/aadish/Desktop/SyncIT/native/client-android/app/build/intermediates/cxx/Debug/2e5n271b/obj/arm64-v8a/libsynctheater_native.so	eedeba984746080f

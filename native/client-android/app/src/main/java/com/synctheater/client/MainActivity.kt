@@ -30,7 +30,7 @@ class MainActivity : Activity() {
     }
 
     val title = TextView(this).apply {
-      text = "SyncTheater Native (Phase N0)"
+      text = "SyncTheater Native (Phase N1)"
       textSize = 22f
       setTextColor(Color.parseColor("#22D3EE"))
     }
@@ -88,9 +88,13 @@ class MainActivity : Activity() {
       return
     }
 
-    val instance = NativeSyncClient { status, nodeId, acks ->
+    val instance = NativeSyncClient { status, nodeId, acks, rttMs, offsetMs ->
       runOnUiThread {
-        statusText.text = "Status: $status · nodeId=$nodeId · heartbeatAcks=$acks"
+        val rttFormatted = String.format("%.2f", rttMs)
+        val offFormatted = String.format("%+.2f", offsetMs)
+        statusText.text =
+          "Status: $status · nodeId=$nodeId · acks=$acks\n" +
+          "Median RTT: ${rttFormatted} ms · Clock Offset: ${offFormatted} ms"
       }
     }
 
