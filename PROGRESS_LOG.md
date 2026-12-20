@@ -280,3 +280,50 @@ Every completed step or milestone is recorded here immediately after completion.
   - Run `swift run --package-path native/host-mac SyncHostCLI` on your Mac.
   - Rebuild and run `native/client-android` on your Motorola phone in Android Studio, connect to your Mac's IP:9000, wait ~0.5s for `Status: synced`, then press **`p` + Enter** in `SyncHostCLI` to hear Mac + phone play one clean 880 Hz pulse with zero echo.
 - **Next Up:** Wait for user confirmation of the Phase N1 acoustic pulse test before planning **Phase N2: Core Audio Process Tap + 10 ms Opus + Oboe/AAudio Streaming**.
+
+### [Step 13] - Phase N2 Implementation: macOS Core Audio Process Tap + 10 ms Opus + Android Opus/AAudio Drift Ring Buffer (2026-12-20 15:52)
+- **Goal:** Stream live macOS system audio (any app) using `AudioHardwareCreateProcessTap`, encode 10 ms stereo Opus frames (`libopus`), broadcast via UDP Unicast, play on Mac through the same delayed ring buffer (Host-as-a-Node), and decode/render on Android `AAudio` with `< 2 ms` / `2–15 ms` / `> 15 ms` drift correction.
+- **Files Created/Modified:**
+  - `native/host-mac/Package.swift`
+  - `native/host-mac/Sources/CSyncOpus/include/csync_opus.h`
+  - `native/host-mac/Sources/CSyncOpus/csync_opus.c`
+  - `native/host-mac/Sources/CTapBridge/include/tap_bridge.h`
+  - `native/host-mac/Sources/CTapBridge/tap_bridge.m`
+  - `native/host-mac/Sources/SyncHostCore/OpusEncoder.swift`
+  - `native/host-mac/Sources/SyncHostCore/SystemAudioTap.swift`
+  - `native/host-mac/Sources/SyncHostCore/HostTonePlayer.swift`
+  - `native/host-mac/Sources/SyncHostCore/UdpHostServer.swift`
+  - `native/host-mac/Sources/SyncHostCLI/main.swift`
+  - `native/host-mac/Tests/SyncHostCoreTests/SyncHostCoreTests.swift`
+  - `native/client-android/app/src/main/cpp/CMakeLists.txt`
+  - `native/client-android/app/src/main/cpp/sync_client.cpp`
+  - `native/client-android/app/src/main/java/com/synctheater/client/MainActivity.kt`
+  - `ROADMAP.md`
+  - `PROGRESS_LOG.md`
+- **Key Technical Decisions:**
+  - Installed `opus` (`1.6.1`) via Homebrew on macOS and pulled `opus v1.5.2` via CMake `FetchContent` on Android NDK so both sides use native C `libopus` (`48 kHz` stereo, 10 ms / 480-sample frames @ 128 kbps).
+  - Built `CTapBridge` (`tap_bridge.m`) using `CATapDescription(stereoGlobalTapButExcludeProcesses: [self])` with `CATapMutedWhenTapped` so macOS automatically mutes direct output from Spotify/YouTube/VLC while excluding `SyncHostCLI`'s own Host-as-a-Node `AVAudioEngine` playback (preventing feedback loops).
+  - Added a sample-indexed circular stereo ring buffer inside `AAudioLivePlayer` (`sync_client.cpp`) measuring hardware latency via `AAudioStream_getTimestamp` and applying continuous drift correction (`< 2 ms` contiguous write, `2–15 ms` single-sample micro-nudge per 10 ms packet, `> 15 ms` hard resync).
+- **How to Verify:**
+  - `swift package --package-path native/host-mac clean && swift test --package-path native/host-mac && swift build --package-path native/host-mac --product SyncHostCLI`
+  - Rebuild & launch `native/client-android` in Android Studio (CMake fetches `opus v1.5.2` on first sync), connect to Mac IP:9000, play music on your Mac, and press **`s` + Enter** in `SyncHostCLI`.
+- **Next Up:** Wait for user confirmation of live Phase N2 system audio streaming across Mac + Motorola phone before planning **Phase N3: Spatial Home Theater & Per-Device Calibration**.
+
+### [Step 14] - Phase N2 Smoothness & Diagnostic Polish: Opus PLC, EMA Drift Smoothing, 200 ms Lead & 16 KB ELF Alignment (2026-12-20 16:18)
+- **Goal:** Eliminate periodic audio pauses/skips during Phase N2 live streaming and clear the Android 15/16 16 KB page-size warning.
+- **Files Created/Modified:**
+  - `native/host-mac/Package.swift`
+  - `native/host-mac/Sources/SyncHostCLI/Info.plist`
+  - `native/host-mac/Sources/CTapBridge/tap_bridge.m`
+  - `native/host-mac/Sources/SyncHostCLI/main.swift`
+  - `native/client-android/app/src/main/cpp/CMakeLists.txt`
+  - `native/client-android/app/src/main/cpp/sync_client.cpp`
+  - `PROGRESS_LOG.md`
+- **Key Technical Decisions:**
+  - Added Opus Packet Loss Concealment (`opus_decode(..., nullptr, 0, ...)` for up to 3 dropped frames) on `sync_client.cpp` so dropped UDP packets bridge smoothly without 10 ms silence gaps.
+  - Smoothed both `hwLatencyUs_` (EMA 1/16) and `clockOffsetUs_` (EMA 1/5 every 8s) and raised the hard-jump threshold from `15 ms` -> `45 ms` (using 1–2 sample nudges across `3–45 ms`) so Wi-Fi/Tailscale RTT jitter never triggers audible pauses.
+  - Increased Android `SO_RCVBUF` to 256 KB with non-blocking `MSG_DONTWAIT` socket draining, raised default Host lead time from `120 ms` -> `200 ms`, moved `print()` calls outside the Mac Core Audio tap lock, and added `-Wl,-z,max-page-size=16384` in `CMakeLists.txt`.
+- **How to Verify:**
+  - Run `pkill -f SyncHostCLI; swift run --package-path native/host-mac SyncHostCLI` in macOS **Terminal.app**.
+  - Click **Run ▶** in Android Studio to deploy the updated Android build, connect to your Mac's Wi-Fi IP (`en0`) or Tailscale IP (`9000`), and press **`s` + Enter** in `Terminal.app`.
+- **Next Up:** Wait for user confirmation of smooth, pause-free Phase N2 live streaming before planning **Phase N3: Spatial Home Theater & Per-Device Calibration**.

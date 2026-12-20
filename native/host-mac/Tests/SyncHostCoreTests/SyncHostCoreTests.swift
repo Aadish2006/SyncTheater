@@ -134,4 +134,29 @@ struct SyncHostCoreTests {
     usleep(50_000)
     #expect(server.registry.allNodes().isEmpty)
   }
+
+  @Test("OpusStreamEncoder produces 10ms Opus frames at 48kHz and resamples 44.1kHz")
+  func opusEncoderTest() throws {
+    let encoder = try OpusStreamEncoder(bitrateBps: 128_000)
+    var stereo48k = [Float](repeating: 0, count: 480 * 2)
+    for i in 0 ..< 480 {
+      let s = Float(sin(2.0 * Double.pi * 440.0 * Double(i) / 48_000.0) * 0.25)
+      stereo48k[i * 2] = s
+      stereo48k[i * 2 + 1] = s
+    }
+
+    let out48 = stereo48k.withUnsafeBufferPointer { ptr in
+      encoder.pushAudio(interleavedStereo: ptr.baseAddress!, frameCount: 480, inputSampleRate: 48_000)
+    }
+    #expect(out48.count == 1)
+    #expect(out48[0].pcm48k.count == 960)
+    #expect(out48[0].opus.count > 10 && out48[0].opus.count < 500)
+
+    encoder.reset()
+    let stereo44 = [Float](repeating: 0.1, count: 1024 * 2)
+    let out44 = stereo44.withUnsafeBufferPointer { ptr in
+      encoder.pushAudio(interleavedStereo: ptr.baseAddress!, frameCount: 1024, inputSampleRate: 44_100)
+    }
+    #expect(out44.count >= 2)
+  }
 }

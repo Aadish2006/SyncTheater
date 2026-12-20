@@ -17,14 +17,46 @@ let package = Package(
       publicHeadersPath: "include"
     ),
     .target(
+      name: "CSyncOpus",
+      path: "Sources/CSyncOpus",
+      publicHeadersPath: "include",
+      cSettings: [
+        .unsafeFlags(["-I/opt/homebrew/opt/opus/include"]),
+      ],
+      linkerSettings: [
+        .unsafeFlags(["/opt/homebrew/opt/opus/lib/libopus.a"]),
+      ]
+    ),
+    .target(
+      name: "CTapBridge",
+      path: "Sources/CTapBridge",
+      publicHeadersPath: "include",
+      cSettings: [
+        .unsafeFlags(["-fobjc-arc"]),
+      ],
+      linkerSettings: [
+        .linkedFramework("CoreAudio"),
+        .linkedFramework("Foundation"),
+      ]
+    ),
+    .target(
       name: "SyncHostCore",
-      dependencies: ["CSyncProtocol"],
+      dependencies: ["CSyncProtocol", "CSyncOpus", "CTapBridge"],
       path: "Sources/SyncHostCore"
     ),
     .executableTarget(
       name: "SyncHostCLI",
       dependencies: ["SyncHostCore"],
-      path: "Sources/SyncHostCLI"
+      path: "Sources/SyncHostCLI",
+      exclude: ["Info.plist"],
+      linkerSettings: [
+        .unsafeFlags([
+          "-Xlinker", "-sectcreate",
+          "-Xlinker", "__TEXT",
+          "-Xlinker", "__info_plist",
+          "-Xlinker", "Sources/SyncHostCLI/Info.plist",
+        ]),
+      ]
     ),
     .testTarget(
       name: "SyncHostCoreTests",

@@ -116,6 +116,33 @@ public final class UdpHostServer: @unchecked Sendable {
   }
 
   @discardableResult
+  public func broadcastOpusFrame(
+    opusData: Data,
+    targetPlayTimeUs: Int64,
+    seq: UInt32
+  ) -> Int {
+    let nodes = registry.allNodes()
+    guard !nodes.isEmpty else { return 0 }
+
+    var sentCount = 0
+    for node in nodes {
+      let packet = SyncPacket(
+        packetType: .audioOpus,
+        flags: UInt16(SYNC_FLAG_STEREO.rawValue),
+        nodeId: node.nodeId,
+        seq: seq,
+        timestampUs: targetPlayTimeUs,
+        meta: 10, // 10ms frame duration
+        payload: opusData
+      )
+      if sendPacket(packet, to: node.endpoint) {
+        sentCount += 1
+      }
+    }
+    return sentCount
+  }
+
+  @discardableResult
   public func broadcastTestTone(
     leadTimeUs: Int64 = 300_000,
     frequencyHz: UInt16 = 880,

@@ -1,8 +1,8 @@
 import AVFoundation
 import Foundation
 
-/// Continuous macOS AVAudioEngine output that renders timed sine-wave pulses
-/// at exact Host monotonic timestamps for Phase N1 acoustic verification.
+/// Continuous macOS AVAudioEngine output that renders both Phase N1 timed pulses
+/// and Phase N2 live Host-as-a-Node delayed PCM ring buffer frames.
 public final class HostTonePlayer: @unchecked Sendable {
   private let engine = AVAudioEngine()
   private var sourceNode: AVAudioSourceNode?
@@ -10,11 +10,23 @@ public final class HostTonePlayer: @unchecked Sendable {
   private let lock = NSLock()
 
   private var renderedSamples: Int64 = 0
+
+  // Phase N1 timed pulse state
   private var activePulseStartSample: Int64 = 0
   private var activePulseTotalSamples: Int64 = 0
   private var activeFreqHz: Double = 880.0
 
-  public init() {}
+  // Phase N2 live Host-as-a-Node ring buffer (4 seconds stereo @ 48 kHz)
+  private let liveCapacityFrames: Int = 48_000 * 4
+  private var liveLeftRing: [Float]
+  private var liveRightRing: [Float]
+  private var expectedNextLiveWriteSample: Int64?
+  private var isLiveMuted = false
+
+  public init() {
+    self.liveLeftRing = [Float](repeating: 0, count: liveCapacityFrames)
+    self.liveRightRing = [Float](repeating: 0, count: liveCapacityFrames)
+  }
 
   public func start() throws {
     guard sourceNode == nil else { return }
@@ -27,21 +39,26 @@ public final class HostTonePlayer: @unchecked Sendable {
     let node = AVAudioSourceNode(format: format) { [weak self] _, _, frameCount, audioBufferList -> OSStatus in
       guard let self else { return noErr }
       let abl = UnsafeMutableAudioBufferListPointer(audioBufferList)
-      let frames = Int64(frameCount)
+      let frames = Int(frameCount)
 
       self.lock.lock()
       let baseSample = self.renderedSamples
       let pulseStart = self.activePulseStartSample
       let pulseTotal = self.activePulseTotalSamples
       let freq = self.activeFreqHz
-      self.renderedSamples += frames
-      self.lock.unlock()
+      let muted = self.isLiveMuted
+      self.renderedSamples += Int64(frames)
 
-      let fadeSamples = min(Int64(240), pulseTotal / 4) // 5ms fade-in/out
+      let fadeSamples = min(Int64(240), pulseTotal / 4)
 
-      for i in 0 ..< Int(frames) {
+      for i in 0 ..< frames {
         let absSample = baseSample + Int64(i)
-        var sampleValue: Float = 0.0
+        let ringIdx = Int(((absSample % Int64(self.liveCapacityFrames)) + Int64(self.liveCapacityFrames)) % Int64(self.liveCapacityFrames))
+
+        var outL = muted ? 0.0 as Float : self.liveLeftRing[ringIdx]
+        var outR = muted ? 0.0 as Float : self.liveRightRing[ringIdx]
+        self.liveLeftRing[ringIdx] = 0
+        self.liveRightRing[ringIdx] = 0
 
         if pulseTotal > 0 && absSample >= pulseStart && absSample < pulseStart + pulseTotal {
           let offset = absSample - pulseStart
@@ -54,16 +71,20 @@ public final class HostTonePlayer: @unchecked Sendable {
             }
           }
           let phase = 2.0 * Double.pi * freq * Double(offset) / self.sampleRate
-          sampleValue = Float(sin(phase) * 0.35 * env)
+          let pulseVal = Float(sin(phase) * 0.35 * env)
+          outL += pulseVal
+          outR += pulseVal
         }
 
-        for buf in abl {
-          if let ptr = buf.mData?.assumingMemoryBound(to: Float.self) {
-            ptr[i] = sampleValue
-          }
+        if abl.count >= 2 {
+          abl[0].mData?.assumingMemoryBound(to: Float.self)[i] = outL
+          abl[1].mData?.assumingMemoryBound(to: Float.self)[i] = outR
+        } else if let ptr = abl[0].mData?.assumingMemoryBound(to: Float.self) {
+          ptr[i] = (outL + outR) * 0.5
         }
       }
 
+      self.lock.unlock()
       return noErr
     }
 
@@ -71,6 +92,50 @@ public final class HostTonePlayer: @unchecked Sendable {
     engine.connect(node, to: engine.mainMixerNode, format: format)
     try engine.start()
     self.sourceNode = node
+  }
+
+  public func setLiveMuted(_ muted: Bool) {
+    lock.lock()
+    isLiveMuted = muted
+    lock.unlock()
+  }
+
+  public func clearLiveBuffer() {
+    lock.lock()
+    liveLeftRing.withUnsafeMutableBufferPointer { $0.update(repeating: 0) }
+    liveRightRing.withUnsafeMutableBufferPointer { $0.update(repeating: 0) }
+    expectedNextLiveWriteSample = nil
+    lock.unlock()
+  }
+
+  public func enqueueLiveFrame(interleavedStereo48k: [Float], targetPlayTimeUs: Int64) {
+    let frameCount = interleavedStereo48k.count / 2
+    guard frameCount > 0 else { return }
+
+    let nowUs = MonotonicClock.nowUs()
+    let delayUs = max(0, targetPlayTimeUs - nowUs)
+    let delaySamples = Int64((Double(delayUs) / 1_000_000.0) * sampleRate)
+    let snapToleranceSamples = Int64(sampleRate * 0.015)
+
+    lock.lock()
+    let current = renderedSamples
+    var writeStart = current + delaySamples
+    if let expected = expectedNextLiveWriteSample,
+       abs(writeStart - expected) <= snapToleranceSamples {
+      writeStart = expected
+    }
+
+    if writeStart - current < Int64(liveCapacityFrames - frameCount - 256) {
+      for i in 0 ..< frameCount {
+        let absSample = writeStart + Int64(i)
+        if absSample < current { continue }
+        let idx = Int(((absSample % Int64(liveCapacityFrames)) + Int64(liveCapacityFrames)) % Int64(liveCapacityFrames))
+        liveLeftRing[idx] = interleavedStereo48k[i * 2]
+        liveRightRing[idx] = interleavedStereo48k[i * 2 + 1]
+      }
+      expectedNextLiveWriteSample = writeStart + Int64(frameCount)
+    }
+    lock.unlock()
   }
 
   public func schedulePulse(targetPlayTimeUs: Int64, frequencyHz: UInt16, durationMs: UInt16) {

@@ -1,0 +1,59 @@
+{
+	"backtraceGraph" : 
+	{
+		"commands" : 
+		[
+			"install"
+		],
+		"files" : 
+		[
+			"/Users/aadish/Desktop/SyncIT/native/client-android/app/.cxx/Debug/2e5n271b/x86/_deps/opus-src/CMakeLists.txt"
+		],
+		"nodes" : 
+		[
+			{
+				"file" : 0
+			},
+			{
+				"command" : 0,
+				"file" : 0,
+				"line" : 602,
+				"parent" : 0
+			}
+		]
+	},
+	"installers" : 
+	[
+		{
+			"backtrace" : 1,
+			"component" : "Unspecified",
+			"destination" : "lib",
+			"paths" : 
+			[
+				"_deps/opus-build/libopus.a"
+			],
+			"targetId" : "opus::@36a7f2979fa5c8bed281",
+			"targetIndex" : 0,
+			"type" : "target"
+		},
+		{
+			"backtrace" : 1,
+			"component" : "Unspecified",
+			"destination" : "include/opus",
+			"paths" : 
+			[
+				"/Users/aadish/Desktop/SyncIT/native/client-android/app/.cxx/Debug/2e5n271b/x86/_deps/opus-src/include/opus.h",
+				"/Users/aadish/Desktop/SyncIT/native/client-android/app/.cxx/Debug/2e5n271b/x86/_deps/opus-src/include/opus_defines.h",
+				"/Users/aadish/Desktop/SyncIT/native/client-android/app/.cxx/Debug/2e5n271b/x86/_deps/opus-src/include/opus_multistream.h",
+				"/Users/aadish/Desktop/SyncIT/native/client-android/app/.cxx/Debug/2e5n271b/x86/_deps/opus-src/include/opus_projection.h",
+				"/Users/aadish/Desktop/SyncIT/native/client-android/app/.cxx/Debug/2e5n271b/x86/_deps/opus-src/include/opus_types.h"
+			],
+			"type" : "file"
+		}
+	],
+	"paths" : 
+	{
+		"build" : "_deps/opus-build",
+		"source" : "/Users/aadish/Desktop/SyncIT/native/client-android/app/.cxx/Debug/2e5n271b/x86/_deps/opus-src"
+	}
+}

@@ -1,5 +1,6 @@
 {
   "buildFiles": [
+    "/Users/aadish/Desktop/SyncIT/native/client-android/app/.cxx/Debug/2e5n271b/arm64-v8a/_deps/opus-src/CMakeLists.txt",
     "/Users/aadish/Desktop/SyncIT/native/client-android/app/src/main/cpp/CMakeLists.txt"
   ],
   "cleanCommandsComponents": [
@@ -21,6 +22,12 @@
       "artifactName": "synctheater_native",
       "abi": "arm64-v8a",
       "output": "/Users/aadish/Desktop/SyncIT/native/client-android/app/build/intermediates/cxx/Debug/2e5n271b/obj/arm64-v8a/libsynctheater_native.so",
+      "runtimeFiles": []
+    },
+    "opus::@36a7f2979fa5c8bed281": {
+      "artifactName": "opus",
+      "abi": "arm64-v8a",
+      "output": "/Users/aadish/Desktop/SyncIT/native/client-android/app/.cxx/Debug/2e5n271b/arm64-v8a/_deps/opus-build/libopus.a",
       "runtimeFiles": []
     }
   }

@@ -3,6 +3,7 @@
 #include <errno.h>
 #include <jni.h>
 #include <netinet/in.h>
+#include <opus.h>
 #include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
@@ -23,7 +24,10 @@ namespace {
 constexpr double kPi = 3.14159265358979323846;
 constexpr int kSyncBurstSize = 15;
 constexpr int64_t kPingIntervalUs = 30000;
-constexpr int64_t kBackgroundSyncIntervalUs = 5000000;
+constexpr int64_t kBackgroundSyncIntervalUs = 8000000;
+constexpr int32_t kOpusSampleRate = 48000;
+constexpr int32_t kOpusChannels = 2;
+constexpr int32_t kOpusMaxFrames = 960;
 
 int64_t monotonicNowUs() {
   struct timespec ts {};
@@ -37,15 +41,23 @@ struct SyncSample {
   int64_t offsetUs;
 };
 
-class AAudioTonePlayer {
+class AAudioLivePlayer {
  public:
-  ~AAudioTonePlayer() { Stop(); }
+  ~AAudioLivePlayer() { Stop(); }
 
   bool Start() {
     if (stream_ != nullptr) return true;
 
+    int opusErr = OPUS_OK;
+    decoder_ = opus_decoder_create(kOpusSampleRate, kOpusChannels, &opusErr);
+    if (!decoder_ || opusErr != OPUS_OK) {
+      return false;
+    }
+
     AAudioStreamBuilder* builder = nullptr;
     if (AAudio_createStreamBuilder(&builder) != AAUDIO_OK || !builder) {
+      opus_decoder_destroy(decoder_);
+      decoder_ = nullptr;
       return false;
     }
 
@@ -56,19 +68,32 @@ class AAudioTonePlayer {
     AAudioStreamBuilder_setSharingMode(builder, AAUDIO_SHARING_MODE_SHARED);
     AAudioStreamBuilder_setChannelCount(builder, 2);
     AAudioStreamBuilder_setFormat(builder, AAUDIO_FORMAT_PCM_I16);
-    AAudioStreamBuilder_setDataCallback(builder, &AAudioTonePlayer::OnAudioReady, this);
+    AAudioStreamBuilder_setDataCallback(builder, &AAudioLivePlayer::OnAudioReady, this);
 
     AAudioStream* stream = nullptr;
     aaudio_result_t res = AAudioStreamBuilder_openStream(builder, &stream);
     AAudioStreamBuilder_delete(builder);
 
     if (res != AAUDIO_OK || !stream) {
+      opus_decoder_destroy(decoder_);
+      decoder_ = nullptr;
       return false;
     }
 
     sampleRate_ = AAudioStream_getSampleRate(stream);
+    ringCapacityFrames_ = sampleRate_ * 4;
+    ringLeft_.assign(ringCapacityFrames_, 0);
+    ringRight_.assign(ringCapacityFrames_, 0);
+    expectedWriteSample_ = -1;
+    lastOpusSeq_ = 0;
+    hasOpusSeq_ = false;
+    renderedSamples_ = 0;
+    lastCallbackUs_ = monotonicNowUs();
+
     if (AAudioStream_requestStart(stream) != AAUDIO_OK) {
       AAudioStream_close(stream);
+      opus_decoder_destroy(decoder_);
+      decoder_ = nullptr;
       return false;
     }
 
@@ -76,8 +101,8 @@ class AAudioTonePlayer {
     return true;
   }
 
-  bool IsRunning() const { return stream_ != nullptr; }
   int32_t SampleRate() const { return sampleRate_; }
+  double LastDriftMs() const { return lastDriftMs_.load(); }
 
   void SchedulePulse(int64_t targetHostTimeUs, int64_t clockOffsetUs,
                      uint16_t frequencyHz, uint16_t durationMs) {
@@ -94,40 +119,185 @@ class AAudioTonePlayer {
     pulseFreqHz_ = static_cast<double>(frequencyHz);
   }
 
+  bool EnqueueOpusPacket(const uint8_t* opusBytes, int32_t opusLen, uint32_t seq,
+                         int64_t targetHostTimeUs, int64_t clockOffsetUs) {
+    if (!decoder_ || !stream_ || ringCapacityFrames_ <= 0) return false;
+
+    int16_t decoded48k[kOpusMaxFrames * kOpusChannels];
+
+    // Conceal up to 3 dropped 10ms packets smoothly using Opus PLC
+    if (hasOpusSeq_ && seq > lastOpusSeq_ + 1) {
+      const uint32_t missing = std::min<uint32_t>(3, seq - lastOpusSeq_ - 1);
+      for (uint32_t m = 0; m < missing; ++m) {
+        int plcFrames = opus_decode(decoder_, nullptr, 0, decoded48k, 480, 0);
+        if (plcFrames > 0) {
+          const int64_t plcTarget =
+              targetHostTimeUs - static_cast<int64_t>(missing - m) * 10000LL;
+          WriteDecodedPcm(decoded48k, plcFrames, plcTarget, clockOffsetUs);
+        }
+      }
+    }
+    hasOpusSeq_ = true;
+    lastOpusSeq_ = seq;
+
+    int decodedFrames = opus_decode(decoder_, opusBytes, opusLen,
+                                    decoded48k, kOpusMaxFrames, 0);
+    if (decodedFrames <= 0) {
+      return false;
+    }
+
+    return WriteDecodedPcm(decoded48k, decodedFrames, targetHostTimeUs, clockOffsetUs);
+  }
+
   void Stop() {
     if (stream_ != nullptr) {
       AAudioStream_requestStop(stream_);
       AAudioStream_close(stream_);
       stream_ = nullptr;
     }
+    if (decoder_ != nullptr) {
+      opus_decoder_destroy(decoder_);
+      decoder_ = nullptr;
+    }
   }
 
  private:
-  static aaudio_data_callback_result_t OnAudioReady(
-      AAudioStream* /*stream*/, void* userData, void* audioData, int32_t numFrames) {
-    auto* self = static_cast<AAudioTonePlayer*>(userData);
-    auto* out = static_cast<int16_t*>(audioData);
+  bool WriteDecodedPcm(const int16_t* decoded48k, int decodedFrames,
+                       int64_t targetHostTimeUs, int64_t clockOffsetUs) {
+    const int16_t* pcmPtr = decoded48k;
+    int outFrames = decodedFrames;
+    std::vector<int16_t> resampled;
 
-    int64_t baseSample = 0;
-    int64_t pulseStart = 0;
-    int64_t pulseTotal = 0;
-    double freq = 880.0;
-    int32_t sr = self->sampleRate_;
-
-    {
-      std::lock_guard<std::mutex> lock(self->mutex_);
-      baseSample = self->renderedSamples_;
-      pulseStart = self->pulseStartSample_;
-      pulseTotal = self->pulseTotalSamples_;
-      freq = self->pulseFreqHz_;
-      self->renderedSamples_ += numFrames;
+    if (sampleRate_ != kOpusSampleRate) {
+      const double ratio =
+          static_cast<double>(kOpusSampleRate) / static_cast<double>(sampleRate_);
+      outFrames = std::max(1, static_cast<int>(std::llround(decodedFrames / ratio)));
+      resampled.resize(outFrames * 2);
+      for (int i = 0; i < outFrames; ++i) {
+        const double srcPos = i * ratio;
+        const int idx0 = std::min(decodedFrames - 1, static_cast<int>(srcPos));
+        const int idx1 = std::min(decodedFrames - 1, idx0 + 1);
+        const double frac = srcPos - idx0;
+        resampled[i * 2] = static_cast<int16_t>(
+            decoded48k[idx0 * 2] + (decoded48k[idx1 * 2] - decoded48k[idx0 * 2]) * frac);
+        resampled[i * 2 + 1] = static_cast<int16_t>(
+            decoded48k[idx0 * 2 + 1] +
+            (decoded48k[idx1 * 2 + 1] - decoded48k[idx0 * 2 + 1]) * frac);
+      }
+      pcmPtr = resampled.data();
     }
+
+    const int64_t nowUs = monotonicNowUs();
+    const int64_t targetLocalUs = targetHostTimeUs - clockOffsetUs;
+    const int64_t hwLatUs = hwLatencyUs_.load();
+    const int64_t effectiveDelayUs = (targetLocalUs - nowUs) - hwLatUs;
+
+    std::lock_guard<std::mutex> lock(mutex_);
+    const int64_t elapsedCallbackUs = std::max<int64_t>(0, nowUs - lastCallbackUs_);
+    const int64_t estimatedCurrent =
+        renderedSamples_ + (elapsedCallbackUs * sampleRate_) / 1000000LL;
+    const int64_t idealWriteStart =
+        estimatedCurrent + (effectiveDelayUs * sampleRate_) / 1000000LL;
+
+    if (idealWriteStart + outFrames <= renderedSamples_) {
+      return false;
+    }
+
+    int64_t writeStart = idealWriteStart;
+    int writeFrames = outFrames;
+    bool hardJump = false;
+
+    if (expectedWriteSample_ < 0) {
+      hardJump = true;
+    } else {
+      const double driftMs =
+          static_cast<double>(idealWriteStart - expectedWriteSample_) * 1000.0 /
+          static_cast<double>(sampleRate_);
+      lastDriftMs_.store(driftMs);
+
+      // Generous 45ms smooth-nudge ceiling avoids Wi-Fi jitter triggering skips
+      if (std::abs(driftMs) > 45.0) {
+        hardJump = true;
+      } else if (std::abs(driftMs) <= 3.0) {
+        writeStart = expectedWriteSample_;
+      } else {
+        const int nudge = std::abs(driftMs) > 15.0 ? 2 : 1;
+        writeStart = expectedWriteSample_;
+        writeFrames = (driftMs > 0) ? (outFrames + nudge)
+                                    : std::max(1, outFrames - nudge);
+      }
+    }
+
+    if (writeStart - renderedSamples_ > ringCapacityFrames_ - writeFrames - 256) {
+      return false;
+    }
+
+    const int fadeSamples = hardJump ? std::min(32, writeFrames / 4) : 0;
+    for (int i = 0; i < writeFrames; ++i) {
+      const int64_t absSample = writeStart + i;
+      if (absSample < renderedSamples_) continue;
+
+      const int srcIdx = std::min(outFrames - 1, (i * outFrames) / writeFrames);
+      int16_t l = pcmPtr[srcIdx * 2];
+      int16_t r = pcmPtr[srcIdx * 2 + 1];
+
+      if (fadeSamples > 0 && i < fadeSamples) {
+        l = static_cast<int16_t>((static_cast<int32_t>(l) * i) / fadeSamples);
+        r = static_cast<int16_t>((static_cast<int32_t>(r) * i) / fadeSamples);
+      }
+
+      const int ringIdx = static_cast<int>(
+          ((absSample % ringCapacityFrames_) + ringCapacityFrames_) % ringCapacityFrames_);
+      ringLeft_[ringIdx] = l;
+      ringRight_[ringIdx] = r;
+    }
+
+    expectedWriteSample_ = writeStart + writeFrames;
+    return true;
+  }
+
+  static aaudio_data_callback_result_t OnAudioReady(
+      AAudioStream* stream, void* userData, void* audioData, int32_t numFrames) {
+    auto* self = static_cast<AAudioLivePlayer*>(userData);
+    auto* out = static_cast<int16_t*>(audioData);
+    const int64_t nowUs = monotonicNowUs();
+
+    int64_t hwFramePos = 0;
+    int64_t hwTimeNs = 0;
+    if (AAudioStream_getTimestamp(stream, CLOCK_MONOTONIC, &hwFramePos, &hwTimeNs) ==
+        AAUDIO_OK &&
+        hwFramePos > 0) {
+      const int64_t bufferedFrames =
+          std::max<int64_t>(0, self->renderedSamples_ - hwFramePos);
+      const int64_t measuredUs =
+          (bufferedFrames * 1000000LL) / std::max<int32_t>(1, self->sampleRate_);
+      if (measuredUs > 0 && measuredUs < 200000) {
+        const int64_t prev = self->hwLatencyUs_.load();
+        self->hwLatencyUs_.store(prev + ((measuredUs - prev) / 16));
+      }
+    }
+
+    std::lock_guard<std::mutex> lock(self->mutex_);
+    const int64_t baseSample = self->renderedSamples_;
+    const int64_t pulseStart = self->pulseStartSample_;
+    const int64_t pulseTotal = self->pulseTotalSamples_;
+    const double freq = self->pulseFreqHz_;
+    const int32_t sr = self->sampleRate_;
+    const int32_t cap = self->ringCapacityFrames_;
+
+    self->renderedSamples_ += numFrames;
+    self->lastCallbackUs_ = nowUs;
 
     const int64_t fadeSamples = std::min<int64_t>(240, pulseTotal / 4);
 
     for (int32_t i = 0; i < numFrames; ++i) {
       const int64_t absSample = baseSample + i;
-      float val = 0.0f;
+      const int ringIdx = static_cast<int>(((absSample % cap) + cap) % cap);
+
+      int32_t sampleL = self->ringLeft_[ringIdx];
+      int32_t sampleR = self->ringRight_[ringIdx];
+      self->ringLeft_[ringIdx] = 0;
+      self->ringRight_[ringIdx] = 0;
 
       if (pulseTotal > 0 && absSample >= pulseStart &&
           absSample < pulseStart + pulseTotal) {
@@ -143,23 +313,35 @@ class AAudioTonePlayer {
         }
         const double phase =
             2.0 * kPi * freq * static_cast<double>(offset) / static_cast<double>(sr);
-        val = static_cast<float>(std::sin(phase) * 0.35 * env);
+        const int32_t pulse = static_cast<int32_t>(std::sin(phase) * 0.35 * env * 32767.0);
+        sampleL += pulse;
+        sampleR += pulse;
       }
 
-      out[i * 2] = static_cast<int16_t>(val * 32767.0f);
-      out[i * 2 + 1] = static_cast<int16_t>(val * 32767.0f);
+      out[i * 2] = static_cast<int16_t>(std::clamp(sampleL, -32768, 32767));
+      out[i * 2 + 1] = static_cast<int16_t>(std::clamp(sampleR, -32768, 32767));
     }
 
     return AAUDIO_CALLBACK_RESULT_CONTINUE;
   }
 
   AAudioStream* stream_ = nullptr;
+  OpusDecoder* decoder_ = nullptr;
   int32_t sampleRate_ = 48000;
+  int32_t ringCapacityFrames_ = 48000 * 4;
+  std::vector<int16_t> ringLeft_;
+  std::vector<int16_t> ringRight_;
   std::mutex mutex_;
   int64_t renderedSamples_ = 0;
+  int64_t lastCallbackUs_ = 0;
+  int64_t expectedWriteSample_ = -1;
+  uint32_t lastOpusSeq_ = 0;
+  bool hasOpusSeq_ = false;
   int64_t pulseStartSample_ = 0;
   int64_t pulseTotalSamples_ = 0;
   double pulseFreqHz_ = 880.0;
+  std::atomic<int64_t> hwLatencyUs_{15000};
+  std::atomic<double> lastDriftMs_{0.0};
 };
 
 class UdpClientSession {
@@ -173,9 +355,12 @@ class UdpClientSession {
     int fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     if (fd < 0) return false;
 
+    int rcvBuf = 256 * 1024;
+    setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &rcvBuf, sizeof(rcvBuf));
+
     struct timeval tv {};
     tv.tv_sec = 0;
-    tv.tv_usec = 20000;  // 20ms poll for responsive 30ms sync pings
+    tv.tv_usec = 5000;  // 5ms poll + non-blocking drain below
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 
     sockaddr_in dest{};
@@ -186,11 +371,9 @@ class UdpClientSession {
       return false;
     }
 
-    const std::string audioInfo =
-        tonePlayer_.Start()
-            ? ("AAudio OK (" + std::to_string(tonePlayer_.SampleRate()) + " Hz)")
-            : "AAudio FAILED";
-    audioInfo_ = audioInfo;
+    audioInfo_ = livePlayer_.Start()
+                     ? ("AAudio+Opus OK (" + std::to_string(livePlayer_.SampleRate()) + " Hz)")
+                     : "AAudio+Opus FAILED";
 
     socketFd_ = fd;
     destAddr_ = dest;
@@ -207,7 +390,7 @@ class UdpClientSession {
     if (worker_.joinable()) {
       worker_.join();
     }
-    tonePlayer_.Stop();
+    livePlayer_.Stop();
     if (socketFd_ >= 0) {
       SendControlPacket(SYNC_PKT_UNREGISTER, nodeId_, seq_++, nullptr, 0,
                         monotonicNowUs());
@@ -274,9 +457,12 @@ class UdpClientSession {
     jmethodID mid = env->GetMethodID(cls, "onNativeStatus",
                                      "(Ljava/lang/String;IJDD)V");
     if (mid != nullptr) {
+      char driftBuf[32];
+      std::snprintf(driftBuf, sizeof(driftBuf), "%+.1f", livePlayer_.LastDriftMs());
       const std::string fullStatus =
           std::string(status) + " · " + audioInfo_ +
-          " · pulses=" + std::to_string(pulsesReceived_);
+          " · opus=" + std::to_string(opusFramesReceived_) +
+          " · drift=" + driftBuf + "ms";
       jstring jStatus = env->NewStringUTF(fullStatus.c_str());
       env->CallVoidMethod(listenerRef_, mid, jStatus, static_cast<jint>(nodeId),
                           static_cast<jlong>(acks), static_cast<jdouble>(rttMs),
@@ -306,7 +492,18 @@ class UdpClientSession {
     }
     std::sort(keptOffsets.begin(), keptOffsets.end());
 
-    clockOffsetUs_ = keptOffsets[keptOffsets.size() / 2];
+    const int64_t newOffsetUs = keptOffsets[keptOffsets.size() / 2];
+    if (isSynced_) {
+      // Smooth clock offset updates gently so Wi-Fi bursts never trigger hard jumps
+      const int64_t delta = newOffsetUs - clockOffsetUs_;
+      if (std::abs(delta) < 30000) {
+        clockOffsetUs_ += delta / 5;
+      } else {
+        clockOffsetUs_ = newOffsetUs;
+      }
+    } else {
+      clockOffsetUs_ = newOffsetUs;
+    }
     lastMedianRttMs_ = static_cast<double>(samples[keepCount / 2].rttUs) / 1000.0;
     isSynced_ = true;
     samples.clear();
@@ -354,65 +551,77 @@ class UdpClientSession {
         }
       }
 
-      ssize_t n = recvfrom(socketFd_, rxBuf.data(), rxBuf.size(), 0, nullptr, nullptr);
-      if (n < static_cast<ssize_t>(sizeof(SyncPacketHeader))) {
-        continue;
-      }
-
-      SyncPacketHeader hdr{};
-      std::memcpy(&hdr, rxBuf.data(), sizeof(hdr));
-      if (hdr.magic != SYNC_PACKET_MAGIC || hdr.version != SYNC_PROTOCOL_VERSION) {
-        continue;
-      }
-      if (n < static_cast<ssize_t>(sizeof(SyncPacketHeader) + hdr.payloadLen)) {
-        continue;
-      }
-
-      if (hdr.packetType == SYNC_PKT_REGISTER_ACK &&
-          hdr.payloadLen >= sizeof(SyncRegisterAckPayload)) {
-        SyncRegisterAckPayload ack{};
-        std::memcpy(&ack, rxBuf.data() + sizeof(SyncPacketHeader), sizeof(ack));
-        nodeId_ = ack.assignedNodeId;
-        hbIntervalMs = ack.heartbeatIntervalMs > 0 ? ack.heartbeatIntervalMs
-                                                   : SYNC_HEARTBEAT_INTERVAL_MS;
-        lastRegOrHbTxUs = nowUs;
-        NotifyStatus("connected", nodeId_, hbAcks, lastMedianRttMs_,
-                     static_cast<double>(clockOffsetUs_) / 1000.0);
-      } else if (hdr.packetType == SYNC_PKT_HEARTBEAT_ACK && nodeId_ != 0) {
-        hbAcks += 1;
-        NotifyStatus("connected", nodeId_, hbAcks, lastMedianRttMs_,
-                     static_cast<double>(clockOffsetUs_) / 1000.0);
-      } else if (hdr.packetType == SYNC_PKT_SYNC_PONG &&
-                 hdr.payloadLen >= sizeof(SyncPongPayload)) {
-        const int64_t clientRxUs = monotonicNowUs();
-        SyncPongPayload pong{};
-        std::memcpy(&pong, rxBuf.data() + sizeof(SyncPacketHeader), sizeof(pong));
-        const int64_t rttUs = std::max<int64_t>(0, clientRxUs - hdr.timestampUs);
-        const int64_t offsetUs =
-            ((pong.serverReceiveUs - hdr.timestampUs) +
-             (pong.serverSendUs - clientRxUs)) / 2;
-        syncSamples.push_back({rttUs, offsetUs});
-        if (syncSamples.size() >= kSyncBurstSize) {
-          FinalizeSyncBurst(syncSamples);
-          NotifyStatus("synced", nodeId_, hbAcks, lastMedianRttMs_,
-                       static_cast<double>(clockOffsetUs_) / 1000.0);
+      // First read waits up to 5ms; then drain any queued packets immediately
+      int recvFlags = 0;
+      while (running_.load()) {
+        ssize_t n = recvfrom(socketFd_, rxBuf.data(), rxBuf.size(), recvFlags, nullptr, nullptr);
+        if (n < static_cast<ssize_t>(sizeof(SyncPacketHeader))) {
+          break;
         }
-      } else if (hdr.packetType == SYNC_PKT_TEST_TONE &&
-                 hdr.payloadLen >= sizeof(SyncTestTonePayload) && isSynced_) {
-        SyncTestTonePayload tone{};
-        std::memcpy(&tone, rxBuf.data() + sizeof(SyncPacketHeader), sizeof(tone));
-        pulsesReceived_ += 1;
-        tonePlayer_.SchedulePulse(hdr.timestampUs, clockOffsetUs_,
-                                  tone.frequencyHz, tone.durationMs);
-        NotifyStatus("synced", nodeId_, hbAcks, lastMedianRttMs_,
-                     static_cast<double>(clockOffsetUs_) / 1000.0);
+        recvFlags = MSG_DONTWAIT;
+
+        SyncPacketHeader hdr{};
+        std::memcpy(&hdr, rxBuf.data(), sizeof(hdr));
+        if (hdr.magic != SYNC_PACKET_MAGIC || hdr.version != SYNC_PROTOCOL_VERSION) {
+          continue;
+        }
+        if (n < static_cast<ssize_t>(sizeof(SyncPacketHeader) + hdr.payloadLen)) {
+          continue;
+        }
+
+        if (hdr.packetType == SYNC_PKT_REGISTER_ACK &&
+            hdr.payloadLen >= sizeof(SyncRegisterAckPayload)) {
+          SyncRegisterAckPayload ack{};
+          std::memcpy(&ack, rxBuf.data() + sizeof(SyncPacketHeader), sizeof(ack));
+          nodeId_ = ack.assignedNodeId;
+          hbIntervalMs = ack.heartbeatIntervalMs > 0 ? ack.heartbeatIntervalMs
+                                                     : SYNC_HEARTBEAT_INTERVAL_MS;
+          lastRegOrHbTxUs = nowUs;
+          NotifyStatus("connected", nodeId_, hbAcks, lastMedianRttMs_,
+                       static_cast<double>(clockOffsetUs_) / 1000.0);
+        } else if (hdr.packetType == SYNC_PKT_HEARTBEAT_ACK && nodeId_ != 0) {
+          hbAcks += 1;
+          NotifyStatus("connected", nodeId_, hbAcks, lastMedianRttMs_,
+                       static_cast<double>(clockOffsetUs_) / 1000.0);
+        } else if (hdr.packetType == SYNC_PKT_SYNC_PONG &&
+                   hdr.payloadLen >= sizeof(SyncPongPayload)) {
+          const int64_t clientRxUs = monotonicNowUs();
+          SyncPongPayload pong{};
+          std::memcpy(&pong, rxBuf.data() + sizeof(SyncPacketHeader), sizeof(pong));
+          const int64_t rttUs = std::max<int64_t>(0, clientRxUs - hdr.timestampUs);
+          const int64_t offsetUs =
+              ((pong.serverReceiveUs - hdr.timestampUs) +
+               (pong.serverSendUs - clientRxUs)) / 2;
+          syncSamples.push_back({rttUs, offsetUs});
+          if (syncSamples.size() >= kSyncBurstSize) {
+            FinalizeSyncBurst(syncSamples);
+            NotifyStatus("synced", nodeId_, hbAcks, lastMedianRttMs_,
+                         static_cast<double>(clockOffsetUs_) / 1000.0);
+          }
+        } else if (hdr.packetType == SYNC_PKT_TEST_TONE &&
+                   hdr.payloadLen >= sizeof(SyncTestTonePayload) && isSynced_) {
+          SyncTestTonePayload tone{};
+          std::memcpy(&tone, rxBuf.data() + sizeof(SyncPacketHeader), sizeof(tone));
+          livePlayer_.SchedulePulse(hdr.timestampUs, clockOffsetUs_,
+                                    tone.frequencyHz, tone.durationMs);
+        } else if (hdr.packetType == SYNC_PKT_AUDIO_OPUS &&
+                   hdr.payloadLen > 0 && isSynced_) {
+          livePlayer_.EnqueueOpusPacket(
+              rxBuf.data() + sizeof(SyncPacketHeader), hdr.payloadLen, hdr.seq,
+              hdr.timestampUs, clockOffsetUs_);
+          opusFramesReceived_ += 1;
+          if (opusFramesReceived_ % 100 == 1) {
+            NotifyStatus("streaming", nodeId_, hbAcks, lastMedianRttMs_,
+                         static_cast<double>(clockOffsetUs_) / 1000.0);
+          }
+        }
       }
     }
 
     NotifyStatus("disconnected", 0, hbAcks, 0.0, 0.0);
   }
 
-  AAudioTonePlayer tonePlayer_;
+  AAudioLivePlayer livePlayer_;
   int socketFd_ = -1;
   sockaddr_in destAddr_{};
   std::string label_;
@@ -423,7 +632,7 @@ class UdpClientSession {
   int64_t clockOffsetUs_ = 0;
   double lastMedianRttMs_ = 0.0;
   bool isSynced_ = false;
-  uint64_t pulsesReceived_ = 0;
+  uint64_t opusFramesReceived_ = 0;
   std::string audioInfo_ = "AAudio pending";
   JavaVM* vm_ = nullptr;
   jobject listenerRef_ = nullptr;

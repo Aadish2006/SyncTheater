@@ -30,7 +30,7 @@ class MainActivity : Activity() {
     }
 
     val title = TextView(this).apply {
-      text = "SyncTheater Native (Phase N1)"
+      text = "SyncTheater Native (Phase N2)"
       textSize = 22f
       setTextColor(Color.parseColor("#22D3EE"))
     }
