@@ -52,6 +52,7 @@ public final class SyncHostViewModel: ObservableObject {
     let detected = NetworkDiscovery.detectPrimaryLanIPv4()
     self.selectedAddress = detected.primaryIp
     self.interfaceCandidates = detected.candidates
+    self.speakerOffsetMs = UserDefaults.standard.double(forKey: "synctheater.speakerOffsetMs")
     bootEngine()
   }
 
@@ -154,6 +155,7 @@ public final class SyncHostViewModel: ObservableObject {
       scanNearbyHosts()
     } else {
       speakerClient?.stop()
+      refreshNetwork()
       startHostModeEngines()
     }
   }
@@ -200,6 +202,7 @@ public final class SyncHostViewModel: ObservableObject {
 
   public func setSpeakerOffsetMs(_ ms: Double) {
     speakerOffsetMs = max(-250, min(250, ms))
+    UserDefaults.standard.set(speakerOffsetMs, forKey: "synctheater.speakerOffsetMs")
     speakerClient?.setManualOffsetMs(Int(speakerOffsetMs.rounded()))
   }
 

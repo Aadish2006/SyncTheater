@@ -709,3 +709,20 @@ Every completed step or milestone is recorded here immediately after completion.
   - Automated: `swift test --package-path native/host-mac` passed **10/10 tests** in `0.499s` (covering `decodeFec`, wait-free ring cursor, out-of-order reorder buffer, and `-438s` cross-clock skew). `./native/client-android/scripts/build-android-release.sh` built signed `3.9M` APK, bundled into `SyncTheaterHost.app` via `build-mac-app.sh`.
   - Manual Test: Update phone APK via `Get Android App (:9001)` in `SyncTheaterHost.app`, then test both **Music File** and **System Audio** (`Join as Speaker` on Mac).
 - **Next Up:** Wait for user verification before proceeding to **Phase N4: Windows WASAPI Loopback**.
+
+
+### [Step 32] - Saved Speaker Calibration Profiles, Live Wi-Fi Health Badge & Auto IP Refresh (2026-12-21 16:10)
+- **Goal:** Persist Mac speaker fine-tune offset across sessions, surface live Wi-Fi signal health in Mac Speaker telemetry, and auto-refresh Android Host LAN/Hotspot IP on room launch.
+- **Files Created/Modified:**
+  - `native/host-mac/Sources/SyncTheaterHost/SyncHostViewModel.swift`
+  - `native/host-mac/Sources/SyncTheaterHost/MacSpeakerView.swift`
+  - `native/client-android/app/src/main/java/com/synctheater/client/ui/HostScreen.kt`
+  - `PROGRESS_LOG.md`
+- **Key Technical Decisions:**
+  - Persisted `speakerOffsetMs` in `UserDefaults.standard` (`synctheater.speakerOffsetMs`) so Mac speaker calibration survives app restarts.
+  - Added a `Wi-Fi: Smooth / Fair / Jittery` pill in `MacSpeakerView.swift` driven by `medianRttMs` and `lateDrops`.
+  - Added `LaunchedEffect(hostState.isHosting)` in `HostScreen.kt` to auto-refresh `PhoneIpDiscovery.detectLanIps()` when hosting starts.
+- **How to Verify:**
+  - Automated: `swift test --package-path native/host-mac` passed **10/10 tests**, `build-android-release.sh` built signed `3.9M` APK, and `build-mac-app.sh` bundled and relaunched `SyncTheaterHost.app`.
+  - Manual Test: Update phone APK via `Get Android App (:9001)`, adjust Mac Speaker Offset, quit and reopen `SyncTheaterHost.app` to confirm offset is remembered, and observe the `Wi-Fi: Smooth` badge while streaming.
+- **Next Up:** Wait for user confirmation before proceeding to **Phase N4: Windows WASAPI Loopback** (or Android Music Queue if desired).

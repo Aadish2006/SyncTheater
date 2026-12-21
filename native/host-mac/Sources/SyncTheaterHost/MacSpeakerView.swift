@@ -297,9 +297,25 @@ struct MacSpeakerStageView: View {
         )
 
         VStack(alignment: .leading, spacing: 6) {
-          Text("Audio Pipeline Telemetry")
-            .font(.system(size: 15, weight: .bold, design: .serif))
-            .foregroundColor(SyncMacColors.inkDark)
+          HStack {
+            Text("Audio Pipeline Telemetry")
+              .font(.system(size: 15, weight: .bold, design: .serif))
+              .foregroundColor(SyncMacColors.inkDark)
+            Spacer()
+            let healthText = (s.lateDrops == 0 && s.medianRttMs < 25)
+              ? "Wi-Fi: Smooth"
+              : (s.lateDrops <= 3 && s.medianRttMs < 60 ? "Wi-Fi: Fair" : "Wi-Fi: Jittery")
+            let healthColor = (s.lateDrops == 0 && s.medianRttMs < 25)
+              ? SyncMacColors.mintDark
+              : (s.lateDrops <= 3 && s.medianRttMs < 60 ? SyncMacColors.linkTeal : SyncMacColors.roseSoft)
+            Text(healthText)
+              .font(.system(size: 11, weight: .bold))
+              .foregroundColor(healthColor)
+              .padding(.horizontal, 8)
+              .padding(.vertical, 3)
+              .background(SyncMacColors.skyMist)
+              .clipShape(Capsule())
+          }
           Text(
             String(
               format: "48 kHz CoreAudio · Drift %+.1f ms · Clock %+.1f ms · Rx %llu · Played %llu · Late %llu",

@@ -107,6 +107,9 @@ fun HostDashboardScreen(
 ) {
     val scroll = rememberScrollState()
     var ipPair by remember { mutableStateOf(PhoneIpDiscovery.detectLanIps()) }
+    androidx.compose.runtime.LaunchedEffect(hostState.isHosting) {
+        ipPair = PhoneIpDiscovery.detectLanIps()
+    }
     var selectedIpIndex by remember { mutableIntStateOf(0) }
     var ipDropdownOpen by remember { mutableStateOf(false) }
     var qrMode by remember { mutableStateOf(QrShareMode.JOIN_ROOM) }
