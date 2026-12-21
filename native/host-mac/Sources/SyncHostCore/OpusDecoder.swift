@@ -55,4 +55,23 @@ public final class OpusStreamDecoder: @unchecked Sendable {
     guard decodedFrames > 0 else { return nil }
     return Array(pcmBuffer[0 ..< Int(decodedFrames) * Int(Self.channels)])
   }
+
+  /// Recover a lost frame using in-band LBRR FEC embedded inside the *next* Opus packet.
+  public func decodeFec(nextPacketBytes: Data, frameCount: Int32 = 480) -> [Float]? {
+    guard let dec = decoder, !nextPacketBytes.isEmpty else { return nil }
+    let decodedFrames = nextPacketBytes.withUnsafeBytes { rawBuf -> Int32 in
+      guard let base = rawBuf.bindMemory(to: UInt8.self).baseAddress else { return -1 }
+      return pcmBuffer.withUnsafeMutableBufferPointer { outBuf in
+        sync_opus_decode_fec_float(
+          dec,
+          base,
+          Int32(nextPacketBytes.count),
+          outBuf.baseAddress,
+          min(Self.maxFrameSize, frameCount)
+        )
+      }
+    }
+    guard decodedFrames > 0 else { return nil }
+    return Array(pcmBuffer[0 ..< Int(decodedFrames) * Int(Self.channels)])
+  }
 }

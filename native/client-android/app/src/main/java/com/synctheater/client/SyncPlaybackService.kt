@@ -697,16 +697,23 @@ class SyncPlaybackService : Service() {
         activeHost?.pushHostPcm48k(pcm, frames)
       },
       onStateChanged = { track ->
-        val stillPlaying = track.isPlaying || track.error == null
         updateHostSnapshot {
           it.copy(
-            captureSource = if (stillPlaying) "file" else "idle",
+            captureSource = if (track.error != null) "idle" else it.captureSource,
+            isStreaming = if (track.error != null) false else it.isStreaming,
+            errorMessage = track.error ?: it.errorMessage,
             trackState = track,
           )
         }
-        if (!track.isPlaying && track.error == null && hostSnapshot.captureSource == "file" && !hostFilePaused) {
-          activeHost?.setHostStreaming(false)
-          updateHostSnapshot { it.copy(captureSource = "idle", isStreaming = false, trackState = track) }
+      },
+      onEnded = {
+        activeHost?.setHostStreaming(false)
+        updateHostSnapshot {
+          it.copy(
+            captureSource = "idle",
+            isStreaming = false,
+            trackState = it.trackState.copy(isPlaying = false),
+          )
         }
       }
     )
@@ -765,16 +772,16 @@ class SyncPlaybackService : Service() {
     if (capturer.start(projection)) {
       playbackCapturer = capturer
       // Android cannot mute third-party source apps during AudioPlaybackCapture;
-      // keep Host output muted AND use 50 ms lead time for jitter-free Wi-Fi sync.
+      // keep Host output muted AND use 35 ms lead time for tight Wi-Fi sync.
       host.setHostMuted(true)
-      host.setHostLeadTimeMs(50)
+      host.setHostLeadTimeMs(35)
       host.setHostStreaming(true)
       updateHostSnapshot {
         it.copy(
           captureSource = "system",
           isStreaming = true,
           hostMuted = true,
-          leadTimeMs = 50,
+          leadTimeMs = 35,
           silenceWarning = false,
           errorMessage = null,
         )

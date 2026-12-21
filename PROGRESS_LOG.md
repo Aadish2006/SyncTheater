@@ -635,3 +635,77 @@ Every completed step or milestone is recorded here immediately after completion.
   - Automated: `swift test --package-path native/host-mac` passed **10/10 tests**, `build-android-release.sh` built signed `3.9M` APK, and `build-mac-app.sh` bundled and relaunched `SyncTheaterHost.app`.
   - Manual Test: Update phone APK via `Get Android App (:9001)` in `SyncTheaterHost.app` if testing `System Audio`, or test directly in **Join as Speaker** on Mac; verify continuous, gap-free audio playback and `Late 0` in **Audio Pipeline Telemetry**.
 - **Next Up:** Wait for user confirmation before proceeding to **Phase N4: Windows WASAPI Loopback**.
+
+
+### [Step 28] - Jitter & Low-Lag Polish Pack (Linear Interpolation, 3-Slot Reorder Buffer, IP_TOS QoS & Quick-Nudge) (2026-12-21 12:56)
+- **Goal:** Eliminate residual micro-jitter and reduce end-to-end delay when MacBook acts as a speaker for Android Host.
+- **Files Created/Modified:**
+  - `native/host-mac/Sources/SyncHostCore/HostTonePlayer.swift`
+  - `native/host-mac/Sources/SyncHostCore/UdpSpeakerClient.swift`
+  - `native/host-mac/Sources/SyncHostCore/UdpHostServer.swift`
+  - `native/host-mac/Sources/SyncTheaterHost/MacSpeakerView.swift`
+  - `native/client-android/app/src/main/cpp/sync_client.cpp`
+  - `native/client-android/app/src/main/java/com/synctheater/client/HostAudioSources.kt`
+  - `native/client-android/app/src/main/java/com/synctheater/client/SyncPlaybackService.kt`
+  - `PROGRESS_LOG.md`
+- **Key Technical Decisions:**
+  - Replaced nearest-neighbor sample dropping in `HostTonePlayer.enqueueLiveFrame` with linear interpolation across `10 ms` frames and a gentler `> 6 ms` (`±1` sample) nudge threshold.
+  - Added a 3-slot (`30 ms`) sequence reorder buffer in `UdpSpeakerClient.handleAudioOpus` so out-of-order Wi-Fi packets snap back in order without false Opus PLC.
+  - Enabled `IP_TOS = 0xB8` (DSCP EF / `IPTOS_LOWDELAY`) on UDP audio sockets in `UdpSpeakerClient`, `UdpHostServer`, and `sync_client.cpp` for Wi-Fi WMM audio prioritization.
+  - Tightened `PlaybackAudioCapturer` `AudioRecord` buffer (`2x` chunks = `20 ms`), set System Audio default lead time to `35 ms`, and added `-10 ms` / `+10 ms` quick-nudge buttons in `MacSpeakerView.swift`.
+- **How to Verify:**
+  - Automated: `swift test --package-path native/host-mac` passed **10/10 tests**, `build-android-release.sh` built signed `3.9M` APK, and `build-mac-app.sh` bundled and relaunched `SyncTheaterHost.app`.
+  - Manual Test: Update phone APK via `Get Android App (:9001)` in `SyncTheaterHost.app`, switch Mac to **Join as Speaker**, and use `-10 ms` / `+10 ms` quick-nudge buttons if needed to lock room alignment.
+- **Next Up:** Wait for user confirmation before proceeding to **Phase N4: Windows WASAPI Loopback**.
+
+
+### [Step 29] - Fix UdpSpeakerClient `UInt32` Sequence Reorder Overflow Crash (2026-12-21 13:01)
+- **Goal:** Fix the `EXC_BREAKPOINT` (`arithmetic overflow`) crash at `UdpSpeakerClient.swift:594` triggered when flushing buffered out-of-order Opus packets.
+- **Files Created/Modified:**
+  - `native/host-mac/Sources/SyncHostCore/UdpSpeakerClient.swift`
+  - `native/host-mac/Tests/SyncHostCoreTests/SyncHostCoreTests.swift`
+  - `PROGRESS_LOG.md`
+- **Key Technical Decisions:**
+  - When flushing consecutive buffered packets inside the `reorderBuffer` drain loop, `expectedOpusSeq` could advance past `packet.seq`, causing `(packet.seq - expectedOpusSeq)` on `UInt32` to underflow and trap.
+  - Guarded the loop with `expectedOpusSeq < packet.seq`, switched gap math to signed `Int64`, and added automatic stream re-anchoring if the host restarts its sequence numbering.
+  - Added out-of-order + gap sequence (`[1, 3, 2, 5, 6, 7, 8, 9, 10]`) regression coverage to `speakerClientAudioAndSkewTest`.
+- **How to Verify:**
+  - Automated: `swift test --package-path native/host-mac` passed **10/10 tests**, and `build-mac-app.sh` rebuilt and relaunched `SyncTheaterHost.app`.
+  - Manual Test: Switch `SyncTheaterHost.app` back to **Join as Speaker**, connect to your phone, and stream **System Audio** / **Music File** — verify smooth playback with zero crashes.
+- **Next Up:** Wait for user verification before proceeding to **Phase N4: Windows WASAPI Loopback**.
+
+
+### [Step 30] - Fix Android Music File Startup State Bug (`onEnded` Separation) (2026-12-21 13:20)
+- **Goal:** Fix **Music File** mode not streaming when picking a local MP3/M4A/WAV file on Android Host.
+- **Files Created/Modified:**
+  - `native/client-android/app/src/main/java/com/synctheater/client/HostAudioSources.kt`
+  - `native/client-android/app/src/main/java/com/synctheater/client/SyncPlaybackService.kt`
+  - `PROGRESS_LOG.md`
+- **Key Technical Decisions:**
+  - `LocalFileAudioStreamer.start(uri)` called `stop()`, which emitted `LocalTrackState(isPlaying = false, error = null)` before the decoder thread started; `SyncPlaybackService.startHostFile` treated that as track completion and immediately called `activeHost?.setHostStreaming(false)`.
+  - Added `stop(notify = false)` on startup, emitted initial `isPlaying = true` immediately, and introduced an explicit `onEnded` callback triggered only on natural EOF.
+- **How to Verify:**
+  - Automated: `./native/client-android/scripts/build-android-release.sh` built signed `3.9M` APK (`BUILD SUCCESSFUL`), bundled into `SyncTheaterHost.app` via `build-mac-app.sh`.
+  - Manual Test: Update phone APK via `Get Android App (:9001)`, open **Host Room → Music File**, pick any audio track, and confirm both Phone and Mac play synchronously without early stop.
+- **Next Up:** Wait for user verification of Music File mode and choice on the next smoothness/jitter upgrade or **Phase N4: Windows WASAPI Loopback**.
+
+
+### [Step 31] - Wait-Free CoreAudio Ring Buffer, Opus In-Band FEC Recovery & Adaptive Jitter Cushion (2026-12-21 14:17)
+- **Goal:** Eliminate CoreAudio render lock contention, replace blind PLC silence-guessing with real Opus in-band FEC audio recovery, and dynamically adapt to Wi-Fi burst spikes without adding fixed lag.
+- **Files Created/Modified:**
+  - `native/host-mac/Sources/CSyncOpus/include/csync_opus.h`
+  - `native/host-mac/Sources/CSyncOpus/csync_opus.c`
+  - `native/host-mac/Sources/SyncHostCore/OpusDecoder.swift`
+  - `native/host-mac/Sources/SyncHostCore/HostTonePlayer.swift`
+  - `native/host-mac/Sources/SyncHostCore/UdpSpeakerClient.swift`
+  - `native/host-mac/Tests/SyncHostCoreTests/SyncHostCoreTests.swift`
+  - `native/client-android/app/src/main/cpp/sync_client.cpp`
+  - `PROGRESS_LOG.md`
+- **Key Technical Decisions:**
+  - Added C11 `<stdatomic.h>` `SyncAtomicCursor` (`rendered_samples` + `last_callback_us`) and pre-allocated raw `UnsafeMutablePointer<Float>` stereo ring storage in `HostTonePlayer.swift` so CoreAudio's `AVAudioSourceNode` render thread never blocks on network frame writes (`producerLock` vs `configLock` separation).
+  - Enabled `OPUS_SET_PACKET_LOSS_PERC(10)` on both Mac and Android encoders (`csync_opus.c` and `sync_client.cpp`) and added true LBRR in-band FEC decoding (`decode_fec = 1`) via `OpusStreamDecoder.decodeFec(nextPacketBytes:)` (`UdpSpeakerClient.swift`) and `AAudioLivePlayer::EnqueueOpusPacket` (`sync_client.cpp`).
+  - Added an `adaptiveExtraDelayMs` cushion (`0..+25 ms`) in `HostTonePlayer.enqueueLiveFrame` that expands `+3 ms` when Wi-Fi spikes occur and smoothly decays `-1 ms` per 200 clean consecutive frames.
+- **How to Verify:**
+  - Automated: `swift test --package-path native/host-mac` passed **10/10 tests** in `0.499s` (covering `decodeFec`, wait-free ring cursor, out-of-order reorder buffer, and `-438s` cross-clock skew). `./native/client-android/scripts/build-android-release.sh` built signed `3.9M` APK, bundled into `SyncTheaterHost.app` via `build-mac-app.sh`.
+  - Manual Test: Update phone APK via `Get Android App (:9001)` in `SyncTheaterHost.app`, then test both **Music File** and **System Audio** (`Join as Speaker` on Mac).
+- **Next Up:** Wait for user verification before proceeding to **Phase N4: Windows WASAPI Loopback**.

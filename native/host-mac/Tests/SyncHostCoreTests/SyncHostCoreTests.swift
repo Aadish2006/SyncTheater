@@ -4,7 +4,7 @@ import Foundation
 import Testing
 @testable import SyncHostCore
 
-@Suite("Phase N0 Core Protocol & UDP Registry")
+@Suite("Phase N0 Core Protocol & UDP Registry", .serialized)
 struct SyncHostCoreTests {
   @Test("C header struct sizes match canonical 28-byte header, 8-byte ack, 12-byte device config, and 36-byte discover ack")
   func cHeaderLayout() {
@@ -316,6 +316,12 @@ struct SyncHostCoreTests {
 
     let decoded = decoder.decodePacket(chunks[0].opus)
     #expect(decoded?.count == 960)
+    let chunks2 = stereo48k.withUnsafeBufferPointer { ptr in
+      encoder.pushAudio(interleavedStereo: ptr.baseAddress!, frameCount: 480, inputSampleRate: 48_000)
+    }
+    #expect(chunks2.count == 1)
+    let fec = decoder.decodeFec(nextPacketBytes: chunks2[0].opus, frameCount: 480)
+    #expect(fec?.count == 960)
     let plc = decoder.concealLoss(frameCount: 480)
     #expect(plc?.count == 960)
   }
@@ -396,6 +402,7 @@ struct SyncHostCoreTests {
     }
 
     let player = HostTonePlayer()
+    defer { player.stop() }
     let box = Box()
     let client = try UdpSpeakerClient(player: player) { snap in box.set(snap) }
     #expect(client.start(hostIp: "127.0.0.1", port: port, label: "Aadish’s MacBook Air"))
@@ -459,7 +466,10 @@ struct SyncHostCoreTests {
 
       if registered && pingCount >= 3 && !sentAudio, var ep = clientEndpoint {
         sentAudio = true
-        for s: UInt32 in 1 ... 10 {
+        // Send packets in out-of-order + gap sequence (1, 3, 2, 5, 6, 7, 8, 9, 10)
+        // to regression-test reorderBuffer flushing without UInt32 underflow.
+        let sendOrder: [UInt32] = [1, 3, 2, 5, 6, 7, 8, 9, 10]
+        for s in sendOrder {
           let targetHostUs = (MonotonicClock.nowUs() + skewUs) + 200_000 + Int64(s) * 10_000
           let frame = try PacketCodec.encode(SyncPacket(packetType: .audioOpus, flags: UInt16(SYNC_FLAG_STEREO.rawValue), nodeId: 1, seq: s, timestampUs: targetHostUs, meta: 10, payload: opusData))
           frame.withUnsafeBytes { raw in

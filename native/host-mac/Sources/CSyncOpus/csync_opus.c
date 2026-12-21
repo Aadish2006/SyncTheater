@@ -1,5 +1,6 @@
 #include "csync_opus.h"
 #include <opus/opus.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 
 struct SyncOpusEncoder {
@@ -28,6 +29,7 @@ SyncOpusEncoder* sync_opus_encoder_create(int32_t sample_rate,
   opus_encoder_ctl(raw, OPUS_SET_BITRATE(bitrate_bps));
   opus_encoder_ctl(raw, OPUS_SET_COMPLEXITY(5));
   opus_encoder_ctl(raw, OPUS_SET_INBAND_FEC(1));
+  opus_encoder_ctl(raw, OPUS_SET_PACKET_LOSS_PERC(10));
   opus_encoder_ctl(raw, OPUS_SET_SIGNAL(OPUS_SIGNAL_MUSIC));
 
   SyncOpusEncoder* wrapper =
@@ -91,6 +93,18 @@ int32_t sync_opus_decode_float(SyncOpusDecoder* decoder,
                            out_interleaved_pcm, max_frame_size, 0);
 }
 
+int32_t sync_opus_decode_fec_float(SyncOpusDecoder* decoder,
+                                   const uint8_t* next_bytes,
+                                   int32_t next_len,
+                                   float* out_interleaved_pcm,
+                                   int32_t frame_size) {
+  if (!decoder || !decoder->dec || !out_interleaved_pcm || !next_bytes || next_len <= 0) {
+    return -1;
+  }
+  return opus_decode_float(decoder->dec, next_bytes, next_len,
+                           out_interleaved_pcm, frame_size, 1);
+}
+
 void sync_opus_decoder_reset(SyncOpusDecoder* decoder) {
   if (!decoder || !decoder->dec) return;
   opus_decoder_ctl(decoder->dec, OPUS_RESET_STATE);
@@ -102,4 +116,42 @@ void sync_opus_decoder_destroy(SyncOpusDecoder* decoder) {
     opus_decoder_destroy(decoder->dec);
   }
   free(decoder);
+}
+
+struct SyncAtomicCursor {
+  _Atomic int64_t rendered_samples;
+  _Atomic int64_t last_callback_us;
+};
+
+SyncAtomicCursor* sync_cursor_create(void) {
+  SyncAtomicCursor* c = (SyncAtomicCursor*)calloc(1, sizeof(SyncAtomicCursor));
+  if (c) {
+    atomic_init(&c->rendered_samples, 0);
+    atomic_init(&c->last_callback_us, 0);
+  }
+  return c;
+}
+
+void sync_cursor_destroy(SyncAtomicCursor* cursor) {
+  free(cursor);
+}
+
+int64_t sync_cursor_load_rendered(const SyncAtomicCursor* cursor) {
+  if (!cursor) return 0;
+  return atomic_load_explicit(&((SyncAtomicCursor*)cursor)->rendered_samples, memory_order_acquire);
+}
+
+void sync_cursor_store_rendered(SyncAtomicCursor* cursor, int64_t rendered, int64_t callback_us) {
+  if (!cursor) return;
+  atomic_store_explicit(&cursor->last_callback_us, callback_us, memory_order_relaxed);
+  atomic_store_explicit(&cursor->rendered_samples, rendered, memory_order_release);
+}
+
+int64_t sync_cursor_load_callback_us(const SyncAtomicCursor* cursor) {
+  if (!cursor) return 0;
+  return atomic_load_explicit(&((SyncAtomicCursor*)cursor)->last_callback_us, memory_order_acquire);
+}
+
+void sync_cursor_release_fence(void) {
+  atomic_thread_fence(memory_order_release);
 }

@@ -247,11 +247,14 @@ class AAudioLivePlayer {
 
     int16_t decoded48k[kOpusMaxFrames * kOpusChannels];
 
-    // Conceal up to 3 dropped 10ms packets smoothly using Opus PLC
+    // Conceal up to 3 dropped 10ms packets smoothly using Opus PLC / in-band LBRR FEC
     if (hasOpusSeq_ && seq > lastOpusSeq_ + 1) {
       const uint32_t missing = std::min<uint32_t>(3, seq - lastOpusSeq_ - 1);
       for (uint32_t m = 0; m < missing; ++m) {
-        int plcFrames = opus_decode(decoder_, nullptr, 0, decoded48k, 480, 0);
+        const bool canUseFec = (m == missing - 1) && opusBytes && opusLen > 0;
+        int plcFrames = canUseFec
+                            ? opus_decode(decoder_, opusBytes, opusLen, decoded48k, 480, 1)
+                            : opus_decode(decoder_, nullptr, 0, decoded48k, 480, 0);
         if (plcFrames > 0) {
           const int64_t plcTarget =
               targetHostTimeUs - static_cast<int64_t>(missing - m) * 10000LL;
@@ -557,6 +560,9 @@ class UdpClientSession {
 
     int rcvBuf = 256 * 1024;
     setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &rcvBuf, sizeof(rcvBuf));
+
+    int tos = 0xB8;  // DSCP EF / IPTOS_LOWDELAY for Wi-Fi WMM audio priority
+    setsockopt(fd, IPPROTO_IP, IP_TOS, &tos, sizeof(tos));
 
     struct timeval tv {};
     tv.tv_sec = 0;
@@ -1123,6 +1129,9 @@ class UdpHostSession {
     int rcvBuf = 256 * 1024;
     setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &rcvBuf, sizeof(rcvBuf));
 
+    int tos = 0xB8;  // DSCP EF / IPTOS_LOWDELAY for Wi-Fi WMM audio priority
+    setsockopt(fd, IPPROTO_IP, IP_TOS, &tos, sizeof(tos));
+
     struct timeval tv {};
     tv.tv_sec = 0;
     tv.tv_usec = 5000;
@@ -1148,6 +1157,7 @@ class UdpHostSession {
     opus_encoder_ctl(enc, OPUS_SET_BITRATE(128000));
     opus_encoder_ctl(enc, OPUS_SET_COMPLEXITY(5));
     opus_encoder_ctl(enc, OPUS_SET_INBAND_FEC(1));
+    opus_encoder_ctl(enc, OPUS_SET_PACKET_LOSS_PERC(10));
     opus_encoder_ctl(enc, OPUS_SET_SIGNAL(OPUS_SIGNAL_MUSIC));
 
     if (!hostPlayer_.Start()) {

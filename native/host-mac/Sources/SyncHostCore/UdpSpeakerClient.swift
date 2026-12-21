@@ -114,7 +114,8 @@ public final class UdpSpeakerClient: @unchecked Sendable {
   private var lastMedianRttMs: Double = 0
   private var opusFramesReceived: UInt64 = 0
   private var hasOpusSeq = false
-  private var lastOpusSeq: UInt32 = 0
+  private var expectedOpusSeq: UInt32 = 0
+  private var reorderBuffer: [UInt32: (packet: SyncPacket, rxNowUs: Int64)] = [:]
   private var manualOffsetMs: Int = 0
   private var localMuted: Bool = false
   private var currentConfig = DeviceConfigData()
@@ -252,6 +253,9 @@ public final class UdpSpeakerClient: @unchecked Sendable {
     var rcvBuf: Int32 = 256 * 1024
     setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &rcvBuf, socklen_t(MemoryLayout<Int32>.size))
 
+    var tos: Int32 = 0xB8 // DSCP EF / IPTOS_LOWDELAY for Wi-Fi WMM audio priority
+    setsockopt(fd, IPPROTO_IP, IP_TOS, &tos, socklen_t(MemoryLayout<Int32>.size))
+
     var tv = timeval(tv_sec: 0, tv_usec: 5_000)
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
 
@@ -280,7 +284,8 @@ public final class UdpSpeakerClient: @unchecked Sendable {
     self.lastMedianRttMs = 0
     self.opusFramesReceived = 0
     self.hasOpusSeq = false
-    self.lastOpusSeq = 0
+    self.expectedOpusSeq = 0
+    self.reorderBuffer.removeAll(keepingCapacity: true)
     self.currentConfig = DeviceConfigData()
     self.running = true
     lock.unlock()
@@ -325,6 +330,8 @@ public final class UdpSpeakerClient: @unchecked Sendable {
     isSynced = false
     hasFullSyncBurst = false
     opusFramesReceived = 0
+    hasOpusSeq = false
+    reorderBuffer.removeAll(keepingCapacity: true)
     let thread = workerThread
     workerThread = nil
     lock.unlock()
@@ -393,7 +400,9 @@ public final class UdpSpeakerClient: @unchecked Sendable {
           lock.lock()
           nodeId = 0
           isSynced = false
+          hasFullSyncBurst = false
           hasOpusSeq = false
+          reorderBuffer.removeAll(keepingCapacity: true)
           lock.unlock()
           hbAcks = 0
           lastBurstStartUs = 0
@@ -486,6 +495,7 @@ public final class UdpSpeakerClient: @unchecked Sendable {
             lock.lock()
             nodeId = 0
             hasOpusSeq = false
+            reorderBuffer.removeAll(keepingCapacity: true)
             lock.unlock()
             hbAcks = 0
             lastBurstStartUs = 0
@@ -559,27 +569,68 @@ public final class UdpSpeakerClient: @unchecked Sendable {
   }
 
   private func handleAudioOpus(packet: SyncPacket, rxNowUs: Int64) {
-    let calUs = totalCalibrationOffsetUs()
-    if hasOpusSeq && packet.seq > lastOpusSeq &+ 1 {
-      let missing = min(3, packet.seq - lastOpusSeq - 1)
-      for m in 0 ..< missing {
-        if let plc = decoder.concealLoss(frameCount: 480) {
-          let plcHostTarget = packet.timestampUs - Int64(missing - m) * 10_000
-          let localDelayUs = (plcHostTarget - clockOffsetUs + calUs) - MonotonicClock.nowUs()
-          player.enqueueLiveFrame(
-            interleavedStereo48k: plc,
-            targetPlayTimeUs: MonotonicClock.nowUs() + localDelayUs,
-            subtractOutputLatency: true
-          )
-        }
+    if !hasOpusSeq {
+      hasOpusSeq = true
+      expectedOpusSeq = packet.seq
+    }
+
+    // If host reset sequence (e.g. stopped and started new track/capture), re-anchor cleanly
+    if packet.seq < expectedOpusSeq && (expectedOpusSeq &- packet.seq) > 50 {
+      reorderBuffer.removeAll(keepingCapacity: true)
+      decoder.reset()
+      expectedOpusSeq = packet.seq
+    }
+
+    // Drop duplicate or stale out-of-order packets already passed
+    if packet.seq < expectedOpusSeq {
+      return
+    }
+
+    if packet.seq == expectedOpusSeq {
+      decodeAndEnqueue(packet: packet, rxNowUs: rxNowUs)
+      expectedOpusSeq &+= 1
+      while let next = reorderBuffer.removeValue(forKey: expectedOpusSeq) {
+        decodeAndEnqueue(packet: next.packet, rxNowUs: next.rxNowUs)
+        expectedOpusSeq &+= 1
+      }
+      return
+    }
+
+    // Out-of-order future packet: buffer up to 3 frames (30 ms) to allow late packets to arrive cleanly
+    reorderBuffer[packet.seq] = (packet, rxNowUs)
+    while expectedOpusSeq < packet.seq &&
+          (reorderBuffer.count > 3 || (Int64(packet.seq) - Int64(expectedOpusSeq)) > 3) {
+      let gap = Int64(packet.seq) - Int64(expectedOpusSeq)
+      let nextSeq = expectedOpusSeq &+ 1
+      let nextPacket = (nextSeq == packet.seq) ? packet : reorderBuffer[nextSeq]?.packet
+      let recoveredPcm: [Float]? = if let recoverySource = nextPacket {
+        decoder.decodeFec(nextPacketBytes: recoverySource.payload, frameCount: 480)
+          ?? decoder.concealLoss(frameCount: 480)
+      } else {
+        decoder.concealLoss(frameCount: 480)
+      }
+      if let pcm = recoveredPcm {
+        let calUs = totalCalibrationOffsetUs()
+        let plcHostTarget = packet.timestampUs - gap * 10_000
+        let localDelayUs = (plcHostTarget - clockOffsetUs + calUs) - MonotonicClock.nowUs()
+        player.enqueueLiveFrame(
+          interleavedStereo48k: pcm,
+          targetPlayTimeUs: MonotonicClock.nowUs() + localDelayUs,
+          subtractOutputLatency: true
+        )
+      }
+      expectedOpusSeq &+= 1
+      while let next = reorderBuffer.removeValue(forKey: expectedOpusSeq) {
+        decodeAndEnqueue(packet: next.packet, rxNowUs: next.rxNowUs)
+        expectedOpusSeq &+= 1
       }
     }
-    hasOpusSeq = true
-    lastOpusSeq = packet.seq
+  }
 
+  private func decodeAndEnqueue(packet: SyncPacket, rxNowUs: Int64) {
+    let calUs = totalCalibrationOffsetUs()
     if let pcm = decoder.decodePacket(packet.payload) {
       let localTargetUs = packet.timestampUs - clockOffsetUs + calUs
-      // HostTonePlayer uses MonotonicClock directly, so pass localTargetUs directly
       _ = rxNowUs
       player.enqueueLiveFrame(
         interleavedStereo48k: pcm,

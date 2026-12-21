@@ -73,7 +73,7 @@ class PlaybackAudioCapturer(
       AudioFormat.ENCODING_PCM_16BIT,
     )
     val frameShorts = 480 * 2
-    val bufBytes = maxOf(minBuf, frameShorts * 2 * 3)
+    val bufBytes = maxOf(minBuf, frameShorts * 2 * 2)
 
     val rec = runCatching {
       AudioRecord.Builder()
@@ -171,6 +171,7 @@ class LocalFileAudioStreamer(
   private val context: Context,
   private val onPcm48k: (ShortArray, Int) -> Unit,
   private val onStateChanged: (LocalTrackState) -> Unit,
+  private val onEnded: () -> Unit = {},
 ) {
   private val running = AtomicBoolean(false)
   private val paused = AtomicBoolean(false)
@@ -180,11 +181,20 @@ class LocalFileAudioStreamer(
   private var durationUs: Long = 0L
 
   fun start(uri: Uri) {
-    stop()
+    stop(notify = false)
     currentTitle = resolveDisplayName(uri)
     running.set(true)
     paused.set(false)
     seekTargetUs.set(-1L)
+
+    onStateChanged(
+      LocalTrackState(
+        title = currentTitle,
+        durationSec = 0.0,
+        positionSec = 0.0,
+        isPlaying = true,
+      )
+    )
 
     val thread = Thread {
       runDecodeLoop(uri)
@@ -210,11 +220,13 @@ class LocalFileAudioStreamer(
     seekTargetUs.set((sec * 1_000_000.0).toLong().coerceAtLeast(0L))
   }
 
-  fun stop() {
+  fun stop(notify: Boolean = true) {
     running.set(false)
     runCatching { workerThread?.join(700) }
     workerThread = null
-    onStateChanged(LocalTrackState())
+    if (notify) {
+      onStateChanged(LocalTrackState())
+    }
   }
 
   private fun resolveDisplayName(uri: Uri): String {
@@ -415,6 +427,7 @@ class LocalFileAudioStreamer(
       runCatching { codec?.stop() }
       runCatching { codec?.release() }
       runCatching { extractor.release() }
+      val naturalEnd = running.get()
       running.set(false)
       onStateChanged(
         LocalTrackState(
@@ -424,6 +437,9 @@ class LocalFileAudioStreamer(
           isPlaying = false,
         )
       )
+      if (naturalEnd) {
+        onEnded()
+      }
     }
   }
 }

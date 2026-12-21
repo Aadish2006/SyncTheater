@@ -1,43 +1,60 @@
 import AVFoundation
+import CSyncOpus
 import Foundation
 
 /// Continuous macOS AVAudioEngine output that renders both Phase N1 timed pulses
-/// and Phase N2 live Host-as-a-Node delayed PCM ring buffer frames.
+/// and live delayed PCM ring buffer frames using a wait-free atomic ring cursor
+/// so the real-time CoreAudio callback never contends with network packet writes.
 public final class HostTonePlayer: @unchecked Sendable {
   private let engine = AVAudioEngine()
   private var sourceNode: AVAudioSourceNode?
   private let sampleRate: Double = 48_000.0
-  private let lock = NSLock()
+  private let configLock = NSLock()
+  private let producerLock = NSLock()
 
-  private var renderedSamples: Int64 = 0
-  private var lastCallbackUs: Int64 = 0
+  // Wait-free atomic sample/callback clock shared between CoreAudio callback and network writer
+  private let cursor: OpaquePointer // SyncAtomicCursor*
+
+  // Pre-allocated raw stereo ring buffers (4 seconds @ 48 kHz)
+  private let liveCapacityFrames: Int = 48_000 * 4
+  private let liveLeftRing: UnsafeMutablePointer<Float>
+  private let liveRightRing: UnsafeMutablePointer<Float>
+
+  // Producer-only stream state (never touched by CoreAudio callback)
+  private var expectedNextLiveWriteSample: Int64?
   private var lastDriftMs: Double = 0
-  private var rmsLevel: Float = 0
   private var playedFrames: UInt64 = 0
   private var lateFrameDrops: UInt64 = 0
+  private var adaptiveExtraDelayMs: Int64 = 0
+  private var cleanFramesStreak: Int = 0
 
-  // Phase N1 timed pulse state
+  // Consumer / config state
+  private var rmsLevel: Float = 0
+  private var isLiveMuted = false
   private var activePulseStartSample: Int64 = 0
   private var activePulseTotalSamples: Int64 = 0
   private var activeFreqHz: Double = 880.0
-
-  // Phase N2 live Host-as-a-Node ring buffer (4 seconds stereo @ 48 kHz)
-  private let liveCapacityFrames: Int = 48_000 * 4
-  private var liveLeftRing: [Float]
-  private var liveRightRing: [Float]
-  private var expectedNextLiveWriteSample: Int64?
-  private var isLiveMuted = false
-
-  // Phase N3 Host spatial mix + HPF + volume
   private var spatialProcessor: SpatialAudioProcessor
 
   public init() {
-    self.liveLeftRing = [Float](repeating: 0, count: liveCapacityFrames)
-    self.liveRightRing = [Float](repeating: 0, count: liveCapacityFrames)
+    self.cursor = sync_cursor_create()!
+    self.liveLeftRing = .allocate(capacity: liveCapacityFrames)
+    self.liveRightRing = .allocate(capacity: liveCapacityFrames)
+    self.liveLeftRing.initialize(repeating: 0, count: liveCapacityFrames)
+    self.liveRightRing.initialize(repeating: 0, count: liveCapacityFrames)
     self.spatialProcessor = SpatialAudioProcessor(
       config: DeviceConfigData(),
       sampleRate: sampleRate
     )
+  }
+
+  deinit {
+    stop()
+    liveLeftRing.deinitialize(count: liveCapacityFrames)
+    liveLeftRing.deallocate()
+    liveRightRing.deinitialize(count: liveCapacityFrames)
+    liveRightRing.deallocate()
+    sync_cursor_destroy(cursor)
   }
 
   public func start() throws {
@@ -48,72 +65,73 @@ public final class HostTonePlayer: @unchecked Sendable {
       )!
 
       let node = AVAudioSourceNode(format: format) { [weak self] _, _, frameCount, audioBufferList -> OSStatus in
-      guard let self else { return noErr }
-      let abl = UnsafeMutableAudioBufferListPointer(audioBufferList)
-      let frames = Int(frameCount)
+        guard let self else { return noErr }
+        let abl = UnsafeMutableAudioBufferListPointer(audioBufferList)
+        let frames = Int(frameCount)
 
-      self.lock.lock()
-      let baseSample = self.renderedSamples
-      let pulseStart = self.activePulseStartSample
-      let pulseTotal = self.activePulseTotalSamples
-      let freq = self.activeFreqHz
-      let muted = self.isLiveMuted
-      self.renderedSamples += Int64(frames)
-      self.lastCallbackUs = MonotonicClock.nowUs()
+        let baseSample = sync_cursor_load_rendered(self.cursor)
+        sync_cursor_store_rendered(self.cursor, baseSample + Int64(frames), MonotonicClock.nowUs())
 
-      let fadeSamples = min(Int64(240), pulseTotal / 4)
-      var sumSq: Double = 0
+        self.configLock.lock()
+        let pulseStart = self.activePulseStartSample
+        let pulseTotal = self.activePulseTotalSamples
+        let freq = self.activeFreqHz
+        let muted = self.isLiveMuted
 
-      for i in 0 ..< frames {
-        let absSample = baseSample + Int64(i)
-        let ringIdx = Int(((absSample % Int64(self.liveCapacityFrames)) + Int64(self.liveCapacityFrames)) % Int64(self.liveCapacityFrames))
+        let fadeSamples = min(Int64(240), pulseTotal / 4)
+        var sumSq: Double = 0
+        let cap = Int64(self.liveCapacityFrames)
 
-        var outL = muted ? 0.0 as Float : self.liveLeftRing[ringIdx]
-        var outR = muted ? 0.0 as Float : self.liveRightRing[ringIdx]
-        self.liveLeftRing[ringIdx] = 0
-        self.liveRightRing[ringIdx] = 0
+        for i in 0 ..< frames {
+          let absSample = baseSample + Int64(i)
+          let ringIdx = Int(((absSample % cap) + cap) % cap)
 
-        if !muted {
-          (outL, outR) = self.spatialProcessor.processSample(left: outL, right: outR)
-        }
+          var outL = muted ? 0.0 as Float : self.liveLeftRing[ringIdx]
+          var outR = muted ? 0.0 as Float : self.liveRightRing[ringIdx]
+          self.liveLeftRing[ringIdx] = 0
+          self.liveRightRing[ringIdx] = 0
 
-        if pulseTotal > 0 && absSample >= pulseStart && absSample < pulseStart + pulseTotal {
-          let offset = absSample - pulseStart
-          var env: Double = 1.0
-          if fadeSamples > 0 {
-            if offset < fadeSamples {
-              env = Double(offset) / Double(fadeSamples)
-            } else if offset > pulseTotal - fadeSamples {
-              env = Double(pulseTotal - offset) / Double(fadeSamples)
-            }
+          if !muted {
+            (outL, outR) = self.spatialProcessor.processSample(left: outL, right: outR)
           }
-          let phase = 2.0 * Double.pi * freq * Double(offset) / self.sampleRate
-          let pulseVal = Float(sin(phase) * 0.35 * env)
-          outL += pulseVal
-          outR += pulseVal
+
+          if pulseTotal > 0 && absSample >= pulseStart && absSample < pulseStart + pulseTotal {
+            let offset = absSample - pulseStart
+            var env: Double = 1.0
+            if fadeSamples > 0 {
+              if offset < fadeSamples {
+                env = Double(offset) / Double(fadeSamples)
+              } else if offset > pulseTotal - fadeSamples {
+                env = Double(pulseTotal - offset) / Double(fadeSamples)
+              }
+            }
+            let phase = 2.0 * Double.pi * freq * Double(offset) / self.sampleRate
+            let pulseVal = Float(sin(phase) * 0.35 * env)
+            outL += pulseVal
+            outR += pulseVal
+          }
+
+          if !muted {
+            sumSq += 0.5 * (Double(outL * outL) + Double(outR * outR))
+          }
+
+          if abl.count >= 2 {
+            abl[0].mData?.assumingMemoryBound(to: Float.self)[i] = outL
+            abl[1].mData?.assumingMemoryBound(to: Float.self)[i] = outR
+          } else if let ptr = abl[0].mData?.assumingMemoryBound(to: Float.self) {
+            ptr[i] = (outL + outR) * 0.5
+          }
         }
 
-        if !muted {
-          sumSq += 0.5 * (Double(outL * outL) + Double(outR * outR))
+        if frames > 0 {
+          let instantRms = muted ? Float(0) : Float(sqrt(sumSq / Double(frames)))
+          let alpha: Float = instantRms > self.rmsLevel ? 0.45 : 0.18
+          self.rmsLevel = self.rmsLevel + alpha * (instantRms - self.rmsLevel)
         }
+        self.configLock.unlock()
 
-        if abl.count >= 2 {
-          abl[0].mData?.assumingMemoryBound(to: Float.self)[i] = outL
-          abl[1].mData?.assumingMemoryBound(to: Float.self)[i] = outR
-        } else if let ptr = abl[0].mData?.assumingMemoryBound(to: Float.self) {
-          ptr[i] = (outL + outR) * 0.5
-        }
+        return noErr
       }
-
-      if frames > 0 {
-        let instantRms = muted ? Float(0) : Float(sqrt(sumSq / Double(frames)))
-        let alpha: Float = instantRms > self.rmsLevel ? 0.45 : 0.18
-        self.rmsLevel = self.rmsLevel + alpha * (instantRms - self.rmsLevel)
-      }
-
-      self.lock.unlock()
-      return noErr
-    }
 
       engine.attach(node)
       engine.connect(node, to: engine.mainMixerNode, format: format)
@@ -133,56 +151,56 @@ public final class HostTonePlayer: @unchecked Sendable {
   }
 
   public func setLiveMuted(_ muted: Bool) {
-    lock.lock()
+    configLock.lock()
     isLiveMuted = muted
     if muted {
       spatialProcessor.resetFilterState()
     }
-    lock.unlock()
+    configLock.unlock()
   }
 
   public func setSpatialConfig(_ config: DeviceConfigData) {
-    lock.lock()
+    configLock.lock()
     spatialProcessor.update(config: config)
-    lock.unlock()
+    configLock.unlock()
   }
 
   public func currentSpatialConfig() -> DeviceConfigData {
-    lock.lock()
-    defer { lock.unlock() }
+    configLock.lock()
+    defer { configLock.unlock() }
     return spatialProcessor.config
   }
 
   public func updateSpatialConfig(_ mutate: (inout DeviceConfigData) -> Void) -> DeviceConfigData {
-    lock.lock()
+    configLock.lock()
     var updated = spatialProcessor.config
     mutate(&updated)
     spatialProcessor.update(config: updated)
-    lock.unlock()
+    configLock.unlock()
     return updated
   }
 
   public func currentRmsLevel() -> Float {
-    lock.lock()
-    defer { lock.unlock() }
+    configLock.lock()
+    defer { configLock.unlock() }
     return rmsLevel
   }
 
   public func currentDriftMs() -> Double {
-    lock.lock()
-    defer { lock.unlock() }
+    producerLock.lock()
+    defer { producerLock.unlock() }
     return lastDriftMs
   }
 
   public func currentPlayedFrames() -> UInt64 {
-    lock.lock()
-    defer { lock.unlock() }
+    producerLock.lock()
+    defer { producerLock.unlock() }
     return playedFrames
   }
 
   public func currentLateDrops() -> UInt64 {
-    lock.lock()
-    defer { lock.unlock() }
+    producerLock.lock()
+    defer { producerLock.unlock() }
     return lateFrameDrops
   }
 
@@ -191,15 +209,21 @@ public final class HostTonePlayer: @unchecked Sendable {
   }
 
   public func clearLiveBuffer() {
-    lock.lock()
-    liveLeftRing.withUnsafeMutableBufferPointer { $0.update(repeating: 0) }
-    liveRightRing.withUnsafeMutableBufferPointer { $0.update(repeating: 0) }
+    producerLock.lock()
+    liveLeftRing.update(repeating: 0, count: liveCapacityFrames)
+    liveRightRing.update(repeating: 0, count: liveCapacityFrames)
+    sync_cursor_release_fence()
     expectedNextLiveWriteSample = nil
     lastDriftMs = 0
-    rmsLevel = 0
     playedFrames = 0
     lateFrameDrops = 0
-    lock.unlock()
+    adaptiveExtraDelayMs = 0
+    cleanFramesStreak = 0
+    producerLock.unlock()
+
+    configLock.lock()
+    rmsLevel = 0
+    configLock.unlock()
   }
 
   public func enqueueLiveFrame(
@@ -213,71 +237,106 @@ public final class HostTonePlayer: @unchecked Sendable {
 
     let nowUs = MonotonicClock.nowUs()
     let hwLatUs = subtractOutputLatency ? outputLatencyUs() : 0
-    let effectiveDelayUs = (targetPlayTimeUs - nowUs) - hwLatUs
+    let renderedSnapshot = sync_cursor_load_rendered(cursor)
+    let cbUs = sync_cursor_load_callback_us(cursor)
+    let elapsedCbUs = cbUs > 0 ? max(0, nowUs - cbUs) : 0
+    let estimatedCurrent = renderedSnapshot + Int64((Double(elapsedCbUs) / 1_000_000.0) * sampleRate)
 
-    lock.lock()
-    let elapsedCbUs = lastCallbackUs > 0 ? max(0, nowUs - lastCallbackUs) : 0
-    let estimatedCurrent = renderedSamples + Int64((Double(elapsedCbUs) / 1_000_000.0) * sampleRate)
+    producerLock.lock()
+    let effectiveDelayUs = (targetPlayTimeUs - nowUs) - hwLatUs + (adaptiveExtraDelayMs * 1_000)
     let idealWriteStart = estimatedCurrent + Int64((Double(effectiveDelayUs) / 1_000_000.0) * sampleRate)
 
     var writeStart = idealWriteStart
     var writeFrames = frameCount
     var hardJump = false
+    var hadJitterEvent = false
 
     if let expected = expectedNextLiveWriteSample {
       let driftMs = Double(idealWriteStart - expected) * 1000.0 / sampleRate
       lastDriftMs = driftMs
+      if abs(driftMs) > 22.0 {
+        hadJitterEvent = true
+      }
       if abs(driftMs) > 75.0 {
         hardJump = true
-      } else if abs(driftMs) <= 3.0 {
+      } else if abs(driftMs) <= 6.0 {
         writeStart = expected
       } else {
-        let nudge = abs(driftMs) > 20.0 ? 2 : 1
         writeStart = expected
-        writeFrames = driftMs > 0 ? (frameCount + nudge) : max(1, frameCount - nudge)
+        writeFrames = driftMs > 0 ? (frameCount + 1) : max(1, frameCount - 1)
       }
     } else {
       hardJump = true
-      if idealWriteStart + Int64(frameCount) <= renderedSamples {
-        let lateUs = Int64(Double(renderedSamples - idealWriteStart) * 1_000_000.0 / sampleRate)
+      if idealWriteStart + Int64(frameCount) <= renderedSnapshot + 96 {
+        let lateUs = Int64(Double((renderedSnapshot + 96) - idealWriteStart) * 1_000_000.0 / sampleRate)
         if lateUs <= 35_000 {
-          writeStart = renderedSamples + 240
+          writeStart = renderedSnapshot + 240
+          hadJitterEvent = true
         }
       }
     }
 
-    if writeStart + Int64(writeFrames) <= renderedSamples {
-      let lateSamples = renderedSamples - writeStart
+    if writeStart < renderedSnapshot + 96 {
+      let lateSamples = (renderedSnapshot + 96) - writeStart
       if lateSamples <= 1680 {
-        writeStart = renderedSamples + 96
+        writeStart = renderedSnapshot + 96
+        hadJitterEvent = true
       } else {
         lateFrameDrops += 1
-        lock.unlock()
+        adaptiveExtraDelayMs = min(25, adaptiveExtraDelayMs + 3)
+        cleanFramesStreak = 0
+        producerLock.unlock()
         return
       }
     }
 
-    if writeStart - renderedSamples < Int64(liveCapacityFrames - writeFrames - 256) {
+    if hadJitterEvent {
+      adaptiveExtraDelayMs = min(25, adaptiveExtraDelayMs + 3)
+      cleanFramesStreak = 0
+    } else {
+      cleanFramesStreak += 1
+      if cleanFramesStreak >= 200 {
+        cleanFramesStreak = 0
+        if adaptiveExtraDelayMs > 0 {
+          adaptiveExtraDelayMs -= 1
+        }
+      }
+    }
+
+    if writeStart - renderedSnapshot < Int64(liveCapacityFrames - writeFrames - 256) {
       let fadeSamples = hardJump ? min(32, writeFrames / 4) : 0
+      let useInterp = (writeFrames != frameCount && frameCount > 1 && writeFrames > 1)
+      let cap = Int64(liveCapacityFrames)
       for i in 0 ..< writeFrames {
         let absSample = writeStart + Int64(i)
-        if absSample < renderedSamples { continue }
-        let srcIdx = min(frameCount - 1, (i * frameCount) / writeFrames)
-        var l = interleavedStereo48k[srcIdx * 2]
-        var r = interleavedStereo48k[srcIdx * 2 + 1]
+        var l: Float
+        var r: Float
+        if useInterp {
+          let srcPos = Double(i) * Double(frameCount - 1) / Double(writeFrames - 1)
+          let idx0 = min(frameCount - 1, Int(srcPos))
+          let idx1 = min(frameCount - 1, idx0 + 1)
+          let frac = Float(srcPos - Double(idx0))
+          l = interleavedStereo48k[idx0 * 2] + (interleavedStereo48k[idx1 * 2] - interleavedStereo48k[idx0 * 2]) * frac
+          r = interleavedStereo48k[idx0 * 2 + 1] + (interleavedStereo48k[idx1 * 2 + 1] - interleavedStereo48k[idx0 * 2 + 1]) * frac
+        } else {
+          let srcIdx = min(frameCount - 1, (i * frameCount) / writeFrames)
+          l = interleavedStereo48k[srcIdx * 2]
+          r = interleavedStereo48k[srcIdx * 2 + 1]
+        }
         if fadeSamples > 0 && i < fadeSamples {
           let w = Float(i) / Float(fadeSamples)
           l *= w
           r *= w
         }
-        let idx = Int(((absSample % Int64(liveCapacityFrames)) + Int64(liveCapacityFrames)) % Int64(liveCapacityFrames))
+        let idx = Int(((absSample % cap) + cap) % cap)
         liveLeftRing[idx] = l
         liveRightRing[idx] = r
       }
+      sync_cursor_release_fence()
       expectedNextLiveWriteSample = writeStart + Int64(writeFrames)
       playedFrames += 1
     }
-    lock.unlock()
+    producerLock.unlock()
   }
 
   public func schedulePulse(targetPlayTimeUs: Int64, frequencyHz: UInt16, durationMs: UInt16) {
@@ -286,12 +345,13 @@ public final class HostTonePlayer: @unchecked Sendable {
     let delayUs = max(0, targetPlayTimeUs - nowUs)
     let delaySamples = Int64((Double(delayUs) / 1_000_000.0) * sampleRate)
     let totalSamples = Int64((Double(durationMs) / 1_000.0) * sampleRate)
+    let curRendered = sync_cursor_load_rendered(cursor)
 
-    lock.lock()
-    activePulseStartSample = renderedSamples + delaySamples
+    configLock.lock()
+    activePulseStartSample = curRendered + delaySamples
     activePulseTotalSamples = totalSamples
     activeFreqHz = Double(frequencyHz)
-    lock.unlock()
+    configLock.unlock()
   }
 
   public func stop() {

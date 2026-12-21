@@ -270,6 +270,19 @@ struct MacSpeakerStageView: View {
           HStack {
             Text("-250 ms (Earlier)")
             Spacer()
+            HStack(spacing: 8) {
+              Button("-10 ms") {
+                vm.setSpeakerOffsetMs(vm.speakerOffsetMs - 10)
+              }
+              .buttonStyle(.bordered)
+              .controlSize(.small)
+              Button("+10 ms") {
+                vm.setSpeakerOffsetMs(vm.speakerOffsetMs + 10)
+              }
+              .buttonStyle(.bordered)
+              .controlSize(.small)
+            }
+            Spacer()
             Text("+250 ms (Later)")
           }
           .font(.system(size: 11))
