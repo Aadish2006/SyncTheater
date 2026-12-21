@@ -39,10 +39,15 @@ public final class SyncHostViewModel: ObservableObject {
   @Published public var speakerOffsetMs: Double = 0
   @Published public var speakerMuted: Bool = false
 
+  // Music Queue (local files on Mac Host)
+  @Published public var musicQueue: [URL] = []
+  @Published public var musicState: MacMusicQueueState = MacMusicQueueState()
+
   public let port: UInt16
   private let tonePlayer = HostTonePlayer()
   private var server: UdpHostServer?
   private var coordinator: LiveStreamCoordinator?
+  private var musicPlayer: LocalFilePlayer?
   private var apkServer: ApkHttpServer?
   private var speakerClient: UdpSpeakerClient?
   private var refreshTimer: Timer?
@@ -109,6 +114,15 @@ public final class SyncHostViewModel: ObservableObject {
       )
       self.server = srv
       self.coordinator = coord
+      self.musicPlayer = try? LocalFilePlayer(
+        server: srv,
+        hostOutput: tonePlayer,
+        onState: { [weak self] st in
+          Task { @MainActor [weak self] in
+            self?.musicState = st
+          }
+        }
+      )
       self.telemetry = coord.currentTelemetry()
       self.hostConfig = tonePlayer.currentSpatialConfig()
       self.startupError = nil
@@ -137,6 +151,8 @@ public final class SyncHostViewModel: ObservableObject {
   private func stopHostModeEngines() {
     refreshTimer?.invalidate()
     refreshTimer = nil
+    musicPlayer?.stop()
+    musicPlayer = nil
     coordinator?.stop()
     coordinator = nil
     server?.stop()
@@ -247,9 +263,58 @@ public final class SyncHostViewModel: ObservableObject {
     if coordinator.isStreaming {
       coordinator.stop()
     } else {
+      musicPlayer?.stop()
       coordinator.start()
     }
     telemetry = coordinator.currentTelemetry()
+  }
+
+  public func addMusicFiles() {
+    let panel = NSOpenPanel()
+    panel.allowsMultipleSelection = true
+    panel.canChooseFiles = true
+    panel.canChooseDirectories = false
+    panel.allowedContentTypes = [.audio]
+    if panel.runModal() == .OK, !panel.urls.isEmpty {
+      let wasEmpty = musicQueue.isEmpty
+      musicQueue.append(contentsOf: panel.urls)
+      if wasEmpty || !musicState.isPlaying {
+        playMusicQueue(at: wasEmpty ? 0 : max(0, musicQueue.count - panel.urls.count))
+      }
+    }
+  }
+
+  public func playMusicQueue(at index: Int = 0) {
+    guard !musicQueue.isEmpty else { return }
+    coordinator?.stop()
+    telemetry = coordinator?.currentTelemetry() ?? telemetry
+    musicPlayer?.setLeadTimeMs(telemetry.leadTimeMs)
+    musicPlayer?.startQueue(musicQueue, startAt: index)
+  }
+
+  public func toggleMusicPause() {
+    musicPlayer?.togglePause()
+  }
+
+  public func nextMusicTrack() {
+    musicPlayer?.nextTrack()
+  }
+
+  public func previousMusicTrack() {
+    musicPlayer?.previousTrack()
+  }
+
+  public func seekMusic(to sec: Double) {
+    musicPlayer?.seek(to: sec)
+  }
+
+  public func stopMusicQueue() {
+    musicPlayer?.stop()
+  }
+
+  public func clearMusicQueue() {
+    musicPlayer?.stop()
+    musicQueue.removeAll()
   }
 
   public func toggleHostMute() {
@@ -258,6 +323,7 @@ public final class SyncHostViewModel: ObservableObject {
 
   public func setLeadTimeMs(_ ms: Double) {
     coordinator?.setLeadTimeMs(Int64(ms.rounded()))
+    musicPlayer?.setLeadTimeMs(Int64(ms.rounded()))
   }
 
   public func fireTestPulse() {

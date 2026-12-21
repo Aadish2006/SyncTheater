@@ -298,6 +298,85 @@ struct HostDashboardView: View {
               .tint(SyncMacColors.mintDark)
             }
           }
+
+          // Music Queue Card
+          VStack(alignment: .leading, spacing: 10) {
+            HStack {
+              Text("Music Queue (\(vm.musicQueue.count))")
+                .font(.system(size: 18, weight: .bold, design: .serif))
+                .foregroundColor(SyncMacColors.inkDark)
+              Spacer()
+              if !vm.musicQueue.isEmpty {
+                Button("Clear") { vm.clearMusicQueue() }
+                  .font(.system(size: 12, weight: .semibold))
+                  .foregroundColor(SyncMacColors.roseSoft)
+                  .buttonStyle(.plain)
+              }
+              Button("+ Add Songs") { vm.addMusicFiles() }
+                .buttonStyle(.borderedProminent)
+                .tint(SyncMacColors.mintDark)
+                .controlSize(.small)
+            }
+
+            if vm.musicState.isPlaying || vm.musicState.isPaused {
+              VStack(alignment: .leading, spacing: 6) {
+                Text(vm.musicState.currentTitle)
+                  .font(.system(size: 13.5, weight: .semibold))
+                  .foregroundColor(SyncMacColors.inkDark)
+                  .lineLimit(1)
+                if vm.musicState.durationSec > 0.5 {
+                  Slider(
+                    value: Binding(
+                      get: { vm.musicState.positionSec },
+                      set: { vm.seekMusic(to: $0) }
+                    ),
+                    in: 0...max(1, vm.musicState.durationSec)
+                  )
+                  .tint(SyncMacColors.mintPrimary)
+                }
+                HStack(spacing: 10) {
+                  Button("Prev") { vm.previousMusicTrack() }.buttonStyle(.bordered).controlSize(.small)
+                  Button(vm.musicState.isPaused ? "Resume" : "Pause") { vm.toggleMusicPause() }
+                    .buttonStyle(.borderedProminent).tint(SyncMacColors.mintDark).controlSize(.small)
+                  Button("Next") { vm.nextMusicTrack() }.buttonStyle(.bordered).controlSize(.small)
+                  Spacer()
+                  Button("Stop") { vm.stopMusicQueue() }.buttonStyle(.bordered).controlSize(.small)
+                }
+              }
+            } else if vm.musicQueue.isEmpty {
+              Text("Add MP3, WAV, M4A, or FLAC files to stream a synchronized music playlist to all speakers.")
+                .font(.system(size: 12))
+                .foregroundColor(SyncMacColors.inkSecondary)
+            }
+
+            ForEach(Array(vm.musicQueue.enumerated()), id: \.offset) { idx, url in
+              Button {
+                vm.playMusicQueue(at: idx)
+              } label: {
+                HStack {
+                  Text("\(idx + 1). \(url.lastPathComponent)")
+                    .font(.system(size: 12.5, weight: (vm.musicState.isPlaying && vm.musicState.queueIndex == idx) ? .bold : .regular))
+                    .foregroundColor((vm.musicState.isPlaying && vm.musicState.queueIndex == idx) ? SyncMacColors.mintDark : SyncMacColors.inkDark)
+                    .lineLimit(1)
+                  Spacer()
+                  if (vm.musicState.isPlaying || vm.musicState.isPaused) && vm.musicState.queueIndex == idx {
+                    Text(vm.musicState.isPaused ? "PAUSED" : "PLAYING")
+                      .font(.system(size: 10, weight: .bold))
+                      .foregroundColor(SyncMacColors.mintDark)
+                  }
+                }
+                .padding(.vertical, 3)
+              }
+              .buttonStyle(.plain)
+            }
+          }
+          .padding(16)
+          .background(SyncMacColors.pureWhite)
+          .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+          .overlay(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+              .stroke(SyncMacColors.borderLight, lineWidth: 1)
+          )
           .padding(16)
           .background(SyncMacColors.pureWhite)
           .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))

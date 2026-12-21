@@ -68,8 +68,10 @@ Because browser audio pipelines (Android ~128 ms HAL + WebRTC NetEQ jitter buffe
 
 ---
 
-### Phase N4: Windows WASAPI Loopback & Speaker Mode *(After Cross-Platform Host Track)*
-- Add Windows Host capture + Speaker Mode via **WASAPI Loopback** (`native/host-win`) implementing the exact same `sync_packet.h` UDP Unicast + Opus protocol.
+### Phase N4: Windows WASAPI Loopback & Speaker Mode *(Implemented — Core Verified; Windows Build Ready)*
+- Implemented `native/host-win/` as a C++20 + CMake project sharing `native/protocol/sync_packet.h` and `libopus` (`v1.5.2`).
+- **Cross-Platform Core (`sync_win_core`):** Portable `PacketCodec`, `NodeRegistry`, `UdpSocket` (Winsock2 / POSIX), `ClockSyncEstimator` + `DriftController`, `AudioDsp` (resampler, spatial roles, 220 Hz Butterworth HPF), `OpusCodec`, `UdpHostSession`, and `UdpSpeakerSession` (`6/6` CTest unit + UDP loopback tests passing).
+- **Windows Audio Engine (`#ifdef _WIN32`):** **WASAPI Loopback** (`IMMDeviceEnumerator` + `IAudioClient` `AUDCLNT_STREAMFLAGS_LOOPBACK` + `MMCSS Pro Audio`) for system-wide capture at 48 kHz stereo 10 ms Opus, plus **WASAPI Output** for Host-as-a-Node monitor delay and Windows **Speaker Mode** (`Mac/Android/Windows → Windows`) with auto-reconnect and timeout recovery.
 
 ---
 

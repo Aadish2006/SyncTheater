@@ -726,3 +726,45 @@ Every completed step or milestone is recorded here immediately after completion.
   - Automated: `swift test --package-path native/host-mac` passed **10/10 tests**, `build-android-release.sh` built signed `3.9M` APK, and `build-mac-app.sh` bundled and relaunched `SyncTheaterHost.app`.
   - Manual Test: Update phone APK via `Get Android App (:9001)`, adjust Mac Speaker Offset, quit and reopen `SyncTheaterHost.app` to confirm offset is remembered, and observe the `Wi-Fi: Smooth` badge while streaming.
 - **Next Up:** Wait for user confirmation before proceeding to **Phase N4: Windows WASAPI Loopback** (or Android Music Queue if desired).
+
+
+### [Step 33] - macOS Host Music Queue (`LocalFilePlayer.swift` + SwiftUI Playlist Controls) (2026-12-21 16:23)
+- **Goal:** Add a synchronized multi-track Music Queue directly inside `SyncTheaterHost.app` so Mac Hosts can stream MP3/WAV/M4A/FLAC playlists to all speakers with Play/Pause/Prev/Next/Seek controls.
+- **Files Created/Modified:**
+  - `native/host-mac/Sources/SyncHostCore/LocalFilePlayer.swift`
+  - `native/host-mac/Sources/SyncTheaterHost/SyncHostViewModel.swift`
+  - `native/host-mac/Sources/SyncTheaterHost/SyncTheaterHostApp.swift`
+  - `PROGRESS_LOG.md`
+- **Key Technical Decisions:**
+  - Used `AVAudioFile` + `AVAudioConverter` to decode local audio files into 48 kHz stereo `Float32`, pacing `10 ms` Opus frames to `UdpHostServer` and `HostTonePlayer` while enforcing mutual exclusion with `SystemAudioTap`.
+  - Added a **Music Queue** card in `SyncTheaterHostApp.swift` (`+ Add Songs`, `Prev`, `Pause/Resume`, `Next`, `Stop`, `Clear`, seek slider, and clickable track list).
+- **How to Verify:**
+  - Automated: `swift test --package-path native/host-mac` passed **10/10 tests**, and `build-mac-app.sh` rebuilt and relaunched `SyncTheaterHost.app`.
+  - Manual Test: In `SyncTheaterHost.app` (**Host Room**), click **+ Add Songs**, pick 1+ audio files, and verify synchronized playback across Mac and connected Android speakers.
+- **Next Up:** Wait for user confirmation before proceeding to **Phase N4: Windows WASAPI Loopback**.
+
+
+### [Step 34] - Phase N4: Windows WASAPI Loopback Host & Speaker Mode (`native/host-win`) (2026-12-21 16:30)
+- **Goal:** Implement the **Phase N4** Windows Host (WASAPI Loopback) and Windows Speaker Mode sharing the canonical 28-byte `sync_packet.h` UDP Unicast + 10 ms Opus protocol.
+- **Files Created/Modified:**
+  - `native/host-win/CMakeLists.txt`
+  - `native/host-win/include/sync_win/platform_socket.hpp`, `src/platform_socket.cpp`
+  - `native/host-win/include/sync_win/packet_codec.hpp`, `src/packet_codec.cpp`
+  - `native/host-win/include/sync_win/node_registry.hpp`, `src/node_registry.cpp`
+  - `native/host-win/include/sync_win/clock_sync.hpp`, `src/clock_sync.cpp`
+  - `native/host-win/include/sync_win/audio_dsp.hpp`, `src/audio_dsp.cpp`
+  - `native/host-win/include/sync_win/opus_codec.hpp`, `src/opus_codec.cpp`
+  - `native/host-win/include/sync_win/host_session.hpp`, `src/host_session.cpp`
+  - `native/host-win/include/sync_win/speaker_session.hpp`, `src/speaker_session.cpp`
+  - `native/host-win/include/sync_win/wasapi_audio.hpp`, `src/wasapi_audio.cpp`
+  - `native/host-win/src/main_win.cpp`
+  - `native/host-win/tests/sync_win_core_tests.cpp`
+  - `native/host-win/scripts/build-win.ps1`, `native/host-win/README.md`
+  - `ROADMAP.md`, `PROGRESS_LOG.md`
+- **Key Technical Decisions:**
+  - Split the Windows implementation into a portable C++20 `sync_win_core` static library (Winsock2/POSIX UDP sockets, `PacketCodec`, `NodeRegistry`, `ClockSyncEstimator` + `DriftController`, `LinearStereoResampler` + `AudioDsp`, `OpusCodec`, `UdpHostSession`, `UdpSpeakerSession`) and a `#ifdef _WIN32` WASAPI layer (`WasapiLoopbackCapture` + `WasapiOutputPlayer`) using `IMMDeviceEnumerator`, `AUDCLNT_STREAMFLAGS_LOOPBACK`, and `MMCSS Pro Audio`.
+  - Added idle silence-frame injection in `WasapiLoopbackCapture` so Windows render endpoints that pause when silent do not stall connected Android/Mac speakers, plus Opus PLC (`decode(nullptr, 0)`) and 6s host-timeout auto-reconnect in `UdpSpeakerSession`.
+- **How to Verify:**
+  - Automated (macOS): `cmake -S native/host-win -B native/host-win/build -G Ninja && cmake --build native/host-win/build && ctest --test-dir native/host-win/build --output-on-failure` and `./native/host-win/build/sync_win_core_tests` passed **6/6 tests** (`testPacketCodecAndStructSizes`, `testNodeRegistryLifecycle`, `testClockSyncAndDrift`, `testResamplerAndDsp`, `testOpusRoundTripAndPlc`, `testLiveUdpLoopbackHostToSpeaker`).
+  - Manual Test (Windows PC): Run `.\native\host-win\scripts\build-win.ps1` in PowerShell with Visual Studio 2022 / CMake, launch `SyncTheaterWinHost.exe`, allow UDP port `9000` in Windows Defender Firewall, and test `host` + `s` (WASAPI Loopback) or `discover` + `join <ip>` (Speaker Mode).
+- **Next Up:** Test `SyncTheaterWinHost.exe` on a Windows machine and report any WASAPI device/firewall feedback.
