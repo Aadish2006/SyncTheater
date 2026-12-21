@@ -10,6 +10,11 @@ public final class HostTonePlayer: @unchecked Sendable {
   private let lock = NSLock()
 
   private var renderedSamples: Int64 = 0
+  private var lastCallbackUs: Int64 = 0
+  private var lastDriftMs: Double = 0
+  private var rmsLevel: Float = 0
+  private var playedFrames: UInt64 = 0
+  private var lateFrameDrops: UInt64 = 0
 
   // Phase N1 timed pulse state
   private var activePulseStartSample: Int64 = 0
@@ -36,14 +41,13 @@ public final class HostTonePlayer: @unchecked Sendable {
   }
 
   public func start() throws {
-    guard sourceNode == nil else { return }
+    if sourceNode == nil {
+      let format = AVAudioFormat(
+        standardFormatWithSampleRate: sampleRate,
+        channels: 2
+      )!
 
-    let format = AVAudioFormat(
-      standardFormatWithSampleRate: sampleRate,
-      channels: 2
-    )!
-
-    let node = AVAudioSourceNode(format: format) { [weak self] _, _, frameCount, audioBufferList -> OSStatus in
+      let node = AVAudioSourceNode(format: format) { [weak self] _, _, frameCount, audioBufferList -> OSStatus in
       guard let self else { return noErr }
       let abl = UnsafeMutableAudioBufferListPointer(audioBufferList)
       let frames = Int(frameCount)
@@ -55,8 +59,10 @@ public final class HostTonePlayer: @unchecked Sendable {
       let freq = self.activeFreqHz
       let muted = self.isLiveMuted
       self.renderedSamples += Int64(frames)
+      self.lastCallbackUs = MonotonicClock.nowUs()
 
       let fadeSamples = min(Int64(240), pulseTotal / 4)
+      var sumSq: Double = 0
 
       for i in 0 ..< frames {
         let absSample = baseSample + Int64(i)
@@ -87,6 +93,10 @@ public final class HostTonePlayer: @unchecked Sendable {
           outR += pulseVal
         }
 
+        if !muted {
+          sumSq += 0.5 * (Double(outL * outL) + Double(outR * outR))
+        }
+
         if abl.count >= 2 {
           abl[0].mData?.assumingMemoryBound(to: Float.self)[i] = outL
           abl[1].mData?.assumingMemoryBound(to: Float.self)[i] = outR
@@ -95,14 +105,31 @@ public final class HostTonePlayer: @unchecked Sendable {
         }
       }
 
+      if frames > 0 {
+        let instantRms = muted ? Float(0) : Float(sqrt(sumSq / Double(frames)))
+        let alpha: Float = instantRms > self.rmsLevel ? 0.45 : 0.18
+        self.rmsLevel = self.rmsLevel + alpha * (instantRms - self.rmsLevel)
+      }
+
       self.lock.unlock()
       return noErr
     }
 
-    engine.attach(node)
-    engine.connect(node, to: engine.mainMixerNode, format: format)
-    try engine.start()
-    self.sourceNode = node
+      engine.attach(node)
+      engine.connect(node, to: engine.mainMixerNode, format: format)
+      self.sourceNode = node
+    }
+    if !engine.isRunning {
+      try engine.start()
+    }
+  }
+
+  public func ensureRunning() {
+    if sourceNode == nil {
+      try? start()
+    } else if !engine.isRunning {
+      try? engine.start()
+    }
   }
 
   public func setLiveMuted(_ muted: Bool) {
@@ -135,45 +162,126 @@ public final class HostTonePlayer: @unchecked Sendable {
     return updated
   }
 
+  public func currentRmsLevel() -> Float {
+    lock.lock()
+    defer { lock.unlock() }
+    return rmsLevel
+  }
+
+  public func currentDriftMs() -> Double {
+    lock.lock()
+    defer { lock.unlock() }
+    return lastDriftMs
+  }
+
+  public func currentPlayedFrames() -> UInt64 {
+    lock.lock()
+    defer { lock.unlock() }
+    return playedFrames
+  }
+
+  public func currentLateDrops() -> UInt64 {
+    lock.lock()
+    defer { lock.unlock() }
+    return lateFrameDrops
+  }
+
+  public func outputLatencyUs() -> Int64 {
+    Int64(max(0.0, engine.outputNode.presentationLatency) * 1_000_000.0)
+  }
+
   public func clearLiveBuffer() {
     lock.lock()
     liveLeftRing.withUnsafeMutableBufferPointer { $0.update(repeating: 0) }
     liveRightRing.withUnsafeMutableBufferPointer { $0.update(repeating: 0) }
     expectedNextLiveWriteSample = nil
+    lastDriftMs = 0
+    rmsLevel = 0
+    playedFrames = 0
+    lateFrameDrops = 0
     lock.unlock()
   }
 
-  public func enqueueLiveFrame(interleavedStereo48k: [Float], targetPlayTimeUs: Int64) {
+  public func enqueueLiveFrame(
+    interleavedStereo48k: [Float],
+    targetPlayTimeUs: Int64,
+    subtractOutputLatency: Bool = false
+  ) {
     let frameCount = interleavedStereo48k.count / 2
     guard frameCount > 0 else { return }
+    ensureRunning()
 
     let nowUs = MonotonicClock.nowUs()
-    let delayUs = max(0, targetPlayTimeUs - nowUs)
-    let delaySamples = Int64((Double(delayUs) / 1_000_000.0) * sampleRate)
-    let snapToleranceSamples = Int64(sampleRate * 0.015)
+    let hwLatUs = subtractOutputLatency ? outputLatencyUs() : 0
+    let effectiveDelayUs = (targetPlayTimeUs - nowUs) - hwLatUs
 
     lock.lock()
-    let current = renderedSamples
-    var writeStart = current + delaySamples
-    if let expected = expectedNextLiveWriteSample,
-       abs(writeStart - expected) <= snapToleranceSamples {
-      writeStart = expected
+    let elapsedCbUs = lastCallbackUs > 0 ? max(0, nowUs - lastCallbackUs) : 0
+    let estimatedCurrent = renderedSamples + Int64((Double(elapsedCbUs) / 1_000_000.0) * sampleRate)
+    let idealWriteStart = estimatedCurrent + Int64((Double(effectiveDelayUs) / 1_000_000.0) * sampleRate)
+
+    var writeStart = idealWriteStart
+    var writeFrames = frameCount
+    var hardJump = false
+
+    if let expected = expectedNextLiveWriteSample {
+      let driftMs = Double(idealWriteStart - expected) * 1000.0 / sampleRate
+      lastDriftMs = driftMs
+      if abs(driftMs) > 75.0 {
+        hardJump = true
+      } else if abs(driftMs) <= 3.0 {
+        writeStart = expected
+      } else {
+        let nudge = abs(driftMs) > 20.0 ? 2 : 1
+        writeStart = expected
+        writeFrames = driftMs > 0 ? (frameCount + nudge) : max(1, frameCount - nudge)
+      }
+    } else {
+      hardJump = true
+      if idealWriteStart + Int64(frameCount) <= renderedSamples {
+        let lateUs = Int64(Double(renderedSamples - idealWriteStart) * 1_000_000.0 / sampleRate)
+        if lateUs <= 35_000 {
+          writeStart = renderedSamples + 240
+        }
+      }
     }
 
-    if writeStart - current < Int64(liveCapacityFrames - frameCount - 256) {
-      for i in 0 ..< frameCount {
-        let absSample = writeStart + Int64(i)
-        if absSample < current { continue }
-        let idx = Int(((absSample % Int64(liveCapacityFrames)) + Int64(liveCapacityFrames)) % Int64(liveCapacityFrames))
-        liveLeftRing[idx] = interleavedStereo48k[i * 2]
-        liveRightRing[idx] = interleavedStereo48k[i * 2 + 1]
+    if writeStart + Int64(writeFrames) <= renderedSamples {
+      let lateSamples = renderedSamples - writeStart
+      if lateSamples <= 1680 {
+        writeStart = renderedSamples + 96
+      } else {
+        lateFrameDrops += 1
+        lock.unlock()
+        return
       }
-      expectedNextLiveWriteSample = writeStart + Int64(frameCount)
+    }
+
+    if writeStart - renderedSamples < Int64(liveCapacityFrames - writeFrames - 256) {
+      let fadeSamples = hardJump ? min(32, writeFrames / 4) : 0
+      for i in 0 ..< writeFrames {
+        let absSample = writeStart + Int64(i)
+        if absSample < renderedSamples { continue }
+        let srcIdx = min(frameCount - 1, (i * frameCount) / writeFrames)
+        var l = interleavedStereo48k[srcIdx * 2]
+        var r = interleavedStereo48k[srcIdx * 2 + 1]
+        if fadeSamples > 0 && i < fadeSamples {
+          let w = Float(i) / Float(fadeSamples)
+          l *= w
+          r *= w
+        }
+        let idx = Int(((absSample % Int64(liveCapacityFrames)) + Int64(liveCapacityFrames)) % Int64(liveCapacityFrames))
+        liveLeftRing[idx] = l
+        liveRightRing[idx] = r
+      }
+      expectedNextLiveWriteSample = writeStart + Int64(writeFrames)
+      playedFrames += 1
     }
     lock.unlock()
   }
 
   public func schedulePulse(targetPlayTimeUs: Int64, frequencyHz: UInt16, durationMs: UInt16) {
+    ensureRunning()
     let nowUs = MonotonicClock.nowUs()
     let delayUs = max(0, targetPlayTimeUs - nowUs)
     let delaySamples = Int64((Double(delayUs) / 1_000_000.0) * sampleRate)

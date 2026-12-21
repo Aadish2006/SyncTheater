@@ -6,6 +6,10 @@ struct SyncOpusEncoder {
   OpusEncoder* enc;
 };
 
+struct SyncOpusDecoder {
+  OpusDecoder* dec;
+};
+
 SyncOpusEncoder* sync_opus_encoder_create(int32_t sample_rate,
                                           int32_t channels,
                                           int32_t bitrate_bps,
@@ -52,4 +56,50 @@ void sync_opus_encoder_destroy(SyncOpusEncoder* encoder) {
     opus_encoder_destroy(encoder->enc);
   }
   free(encoder);
+}
+
+SyncOpusDecoder* sync_opus_decoder_create(int32_t sample_rate,
+                                          int32_t channels,
+                                          int32_t* out_error) {
+  int err = OPUS_OK;
+  OpusDecoder* raw = opus_decoder_create(sample_rate, channels, &err);
+  if (out_error) {
+    *out_error = err;
+  }
+  if (!raw || err != OPUS_OK) {
+    if (raw) opus_decoder_destroy(raw);
+    return NULL;
+  }
+
+  SyncOpusDecoder* wrapper =
+      (SyncOpusDecoder*)calloc(1, sizeof(SyncOpusDecoder));
+  if (!wrapper) {
+    opus_decoder_destroy(raw);
+    return NULL;
+  }
+  wrapper->dec = raw;
+  return wrapper;
+}
+
+int32_t sync_opus_decode_float(SyncOpusDecoder* decoder,
+                               const uint8_t* in_bytes,
+                               int32_t in_len,
+                               float* out_interleaved_pcm,
+                               int32_t max_frame_size) {
+  if (!decoder || !decoder->dec || !out_interleaved_pcm) return -1;
+  return opus_decode_float(decoder->dec, in_bytes, in_len,
+                           out_interleaved_pcm, max_frame_size, 0);
+}
+
+void sync_opus_decoder_reset(SyncOpusDecoder* decoder) {
+  if (!decoder || !decoder->dec) return;
+  opus_decoder_ctl(decoder->dec, OPUS_RESET_STATE);
+}
+
+void sync_opus_decoder_destroy(SyncOpusDecoder* decoder) {
+  if (!decoder) return;
+  if (decoder->dec) {
+    opus_decoder_destroy(decoder->dec);
+  }
+  free(decoder);
 }

@@ -517,3 +517,121 @@ Every completed step or milestone is recorded here immediately after completion.
 - **How to Verify:**
   - Uninstall any older debug build (`SyncTheater` / `SyncTheater Native`) from your Motorola phone first (to clear the old debug signature), then install the new `3.4M` `SyncTheater-1.0.0-mvp.apk` from `http://<MAC_IP>:9001/` or `http://<MAC_IP>:5173/api/downloads/android` (if Play Protect prompts, tap **More details → Install anyway** after the quick scan).
 - **Next Up:** Wait for user confirmation that the `3.4M` signed APK installs and runs cleanly on Android before proceeding to **Phase N4: Windows WASAPI Loopback**.
+
+
+### [Step 23] - Phase X1 Implementation: Mac Speaker Mode ("Join as Speaker"), Opus Decoder & Cross-Platform Discovery (2026-12-20 22:29)
+- **Goal:** Enable `SyncTheaterHost.app` to act not only as a Host, but also as a synchronized room speaker (`Mac → Mac` or `Android → Mac`) using the shared `sync_packet.h` protocol.
+- **Files Created/Modified:**
+  - `ROADMAP.md`
+  - `PROGRESS_LOG.md`
+  - `native/protocol/sync_packet.h`
+  - `native/host-mac/Sources/CSyncOpus/include/csync_opus.h`
+  - `native/host-mac/Sources/CSyncOpus/csync_opus.c`
+  - `native/host-mac/Sources/SyncHostCore/OpusDecoder.swift`
+  - `native/host-mac/Sources/SyncHostCore/HostTonePlayer.swift`
+  - `native/host-mac/Sources/SyncHostCore/UdpHostServer.swift`
+  - `native/host-mac/Sources/SyncHostCore/UdpSpeakerClient.swift`
+  - `native/host-mac/Sources/SyncTheaterHost/SyncHostViewModel.swift`
+  - `native/host-mac/Sources/SyncTheaterHost/MacSpeakerView.swift`
+  - `native/host-mac/Sources/SyncTheaterHost/SyncTheaterHostApp.swift`
+  - `native/host-mac/Tests/SyncHostCoreTests/SyncHostCoreTests.swift`
+- **Key Technical Decisions:**
+  - Added `SyncHostPlatform` (`macOS = 1`, `Android = 2`, `Windows = 3`) in `sync_packet.h` carried in `SyncPacketHeader.meta` on `SYNC_PKT_DISCOVER_ACK` so the 36-byte `SyncDiscoverAckPayload` remains unchanged and backward-compatible.
+  - Added `SyncOpusDecoder` to `CSyncOpus` and `OpusStreamDecoder` (`decodePacket` + `concealLoss` PLC), plus hardware presentation-latency subtraction and `< 3 ms` / `3–45 ms` / `> 45 ms` drift smoothing + RMS level metering inside `HostTonePlayer`.
+  - Implemented `UdpSpeakerClient` (UDP broadcast discovery across active IPv4 interfaces, `REGISTER`, `HEARTBEAT`, 15-ping NTP burst + 8s background EMA clock sync, `DEVICE_CONFIG`, `TEST_TONE`, and `AUDIO_OPUS` PLC playback) and added a **Host Room | Join as Speaker** segmented mode switcher in `SyncTheaterHost.app` (`MacSpeakerStageView`).
+- **How to Verify:**
+  - Automated: `swift test` passed **9/9 tests** in 1 suite (including `OpusStreamDecoder` round-trip/PLC and `UdpSpeakerClient` loopback registration/sync/config), and `./native/host-mac/scripts/build-mac-app.sh` rebuilt `SyncTheaterHost.app` + `SyncTheaterHost-macOS.zip` cleanly.
+  - Local Test: Open `SyncTheaterHost.app` (running `PID 4843`), toggle **Join as Speaker** at the top to test LAN host discovery / manual connect (`127.0.0.1:9000` if testing against `SyncHostCLI`, or another Mac on Wi-Fi), and toggle back to **Host Room** to host your Android phone.
+- **Next Up:** Wait for user confirmation of Phase X1 before building **Phase X2: Android Host Mode (Local Media + `AudioPlaybackCapture` System Audio + Built-in APK Share)**.
+
+
+### [Step 24] - Phase X2 Implementation: Android Host Mode (`AudioPlaybackCapture`, Local Audio Files, `:9001` APK Share & Host Dashboard) (2026-12-20 22:53)
+- **Goal:** Enable any Android phone running SyncTheater to host synchronized audio rooms (`Android → Android` and `Android → Mac`), broadcast either Android 10+ OS audio via `AudioPlaybackCapture` or local audio files (`MediaExtractor` + `MediaCodec`), and share its own APK over Wi-Fi/Hotspot on port `:9001`.
+- **Files Created/Modified:**
+  - `ROADMAP.md`
+  - `PROGRESS_LOG.md`
+  - `native/client-android/app/src/main/AndroidManifest.xml`
+  - `native/client-android/app/src/main/cpp/sync_client.cpp`
+  - `native/client-android/app/src/main/java/com/synctheater/client/PhoneIpDiscovery.kt`
+  - `native/client-android/app/src/main/java/com/synctheater/client/AndroidApkHttpServer.kt`
+  - `native/client-android/app/src/main/java/com/synctheater/client/HostAudioSources.kt`
+  - `native/client-android/app/src/main/java/com/synctheater/client/NativeSyncClient.kt`
+  - `native/client-android/app/src/main/java/com/synctheater/client/SyncPlaybackService.kt`
+  - `native/client-android/app/src/main/java/com/synctheater/client/ui/HostScreen.kt`
+  - `native/client-android/app/src/main/java/com/synctheater/client/ui/JoinScreen.kt`
+  - `native/client-android/app/src/main/java/com/synctheater/client/MainActivity.kt`
+- **Key Technical Decisions:**
+  - Implemented `UdpHostSession` directly inside C++ (`sync_client.cpp`) using a non-blocking UDP server (`INADDR_ANY:port`), 48 kHz 10 ms stereo `OpusEncoder` (`128 kbps`, FEC enabled, 10% packet loss hint), NTP `SYNC_PING`/`SYNC_PONG`, `DISCOVER`/`DISCOVER_ACK` (tagged with platform `2 = Android`), 6s node eviction, `TEST_TONE`, per-node spatial config pushes (`DEVICE_CONFIG`), and Host-as-a-Node delayed playback (`EnqueuePcm48kFrame`) on the same AAudio engine.
+  - Added two Android audio capture paths in `HostAudioSources.kt`: `PlaybackAudioCapturer` (`MediaProjection` + `AudioPlaybackCaptureConfiguration` API 29+ with 48 kHz stereo `AudioRecord` + silence/DRM warning) and `LocalFileAudioStreamer` (`MediaExtractor` + `MediaCodec` + linear resampler to 48 kHz stereo with Play/Pause/Seek).
+  - Updated `SyncPlaybackService` to enforce mutual exclusion between speaker mode (`activeClient`) and host mode (`activeHost`), promote foreground service type to `mediaPlayback|mediaProjection` only after `MediaProjection` user consent (Android 14+ requirement), and serve the installed APK (`applicationInfo.sourceDir`) on HTTP `:9001` via `AndroidApkHttpServer`.
+  - Built `HostDashboardScreen` (`HostScreen.kt`) in the Calm Landscape palette with Mode Pill switcher (`Join Room` | `Host Room`), live RMS meter, System Audio / Music File controls, toggleable ZXing QR (`synctheater://<ip>:<port>` Room Join and `http://<ip>:9001/` APK Share), LAN/Hotspot interface picker, presets, and per-speaker Role/Volume/HPF/Offset cards; also surfaced platform badges (`macOS` / `Android` / `Windows`) on `JoinScreen`.
+- **How to Verify:**
+  - Automated: `./gradlew :app:assembleDebug` succeeded, `./native/client-android/scripts/build-android-release.sh` produced the signed `3.9M` R8 APK (`SyncTheater-1.0.0-mvp.apk`) verified with `zipalign -c -P 16 4` and `apksigner verify` (v2 + v3), `./native/host-mac/scripts/build-mac-app.sh` bundled the updated APK into `SyncTheaterHost.app` + `SyncTheaterHost-macOS.zip`, and `swift test --package-path native/host-mac` passed **9/9 tests**.
+  - Local Cross-Platform Test (**Android → Mac** and **Android → Android**):
+    1. Install/update `SyncTheater-1.0.0-mvp.apk` (`3.9M`) on your phone (`http://<MAC_IP>:9001/` from the updated `SyncTheaterHost.app` "Get Android App" QR, or ADB USB).
+    2. On the Android phone, tap **Host Room** at the top → it opens your UDP host (`:9000`) and APK share server (`:9001`) and displays the Room QR code.
+    3. On your Mac (`SyncTheaterHost.app`), switch to **Join as Speaker** (Phase X1) and click the discovered **Android** host (or enter your phone's IP) → tap **880 Hz Test Pulse** on the phone to verify tight lock, then tap **Music File** (for guaranteed playback on any app/file) or **System Audio** (YouTube / Chrome / VLC / DRM-free audio).
+- **Next Up:** Wait for user verification of Phase X2 (`Android → Mac` / `Android → Android`) before proceeding to **Phase N4: Windows WASAPI Loopback**.
+
+
+### [Step 25] - Phase X2 Diagnostics & Bug Fixes: Eliminate System Audio Loopback Echo, Fix Clock-Sync Packet-Drop Deadlock, and Improve Keep-Alive & Status UI (2026-12-21 01:09)
+- **Goal:** Fix all three issues observed during initial `Android Host → Mac Speaker` testing: (1) phone audio repeating endlessly on the phone, (2) Mac showing "Connected" with zero sound while disappearing from Phone's speaker list, and (3) zero sound / test beeps on MacBook speakers.
+- **Files Created/Modified:**
+  - `native/client-android/app/src/main/java/com/synctheater/client/HostAudioSources.kt`
+  - `native/client-android/app/src/main/java/com/synctheater/client/SyncPlaybackService.kt`
+  - `native/client-android/app/src/main/cpp/sync_client.cpp`
+  - `native/client-android/app/src/main/java/com/synctheater/client/ui/HostScreen.kt`
+  - `native/host-mac/Sources/SyncHostCore/HostTonePlayer.swift`
+  - `native/host-mac/Sources/SyncHostCore/UdpSpeakerClient.swift`
+  - `native/host-mac/Sources/SyncHostCore/UdpHostServer.swift`
+  - `native/host-mac/Sources/SyncTheaterHost/MacSpeakerView.swift`
+  - `native/host-mac/Tests/SyncHostCoreTests/SyncHostCoreTests.swift`
+  - `PROGRESS_LOG.md`
+- **Key Technical Decisions:**
+  - **Root Cause & Fix #1 (Phone self-repeating feedback echo):** `AudioPlaybackCaptureConfiguration.Builder` did not call `.excludeUid(Process.myUid())`, so `PlaybackAudioCapturer` captured SyncTheater's own `hostPlayer_` (`AAUDIO_USAGE_MEDIA`) output, delayed it by `leadTimeMs`, re-captured it, and looped infinitely. Added `.excludeUid(Process.myUid())`, registered a required Android 14+ `MediaProjection.Callback`, auto-muted `hostPlayer_` on System Audio start (since Android does not mute third-party source apps at `0 ms`), stopped stealing `AUDIOFOCUS_GAIN` on `Host Room` start (only requesting focus during Local Music File playback), and added `hostStateLock` around `hostSnapshot` updates.
+  - **Root Cause & Fix #2 (Mac silent while "Connected" & Sync Deadlock):** Both `UdpSpeakerClient.swift` and `sync_client.cpp` required all 15/15 `SYNC_PONG` packets before setting `isSynced = true`; losing even 1 UDP ping out of 15 kept `isSynced == false` and silently dropped 100% of `TEST_TONE` and `AUDIO_OPUS` packets. Added immediate provisional sync on the first `SYNC_PONG` plus a `550 ms` burst completion deadline (and `1.5s` retry if empty), prevented `.heartbeatAck` from overwriting `"streaming"`, added `HostTonePlayer.ensureRunning()`, and tracked `playedFrames` / `lateDrops`.
+  - **Root Cause & Fix #3 (Node eviction mismatch & honest UI):** Both Android (`sync_client.cpp`) and Mac (`UdpHostServer.swift`) Hosts now refresh `lastSeenUs` on `SYNC_PING`, emit `SYNC_PKT_UNREGISTER` if an evicted/unknown node sends `HEARTBEAT` so remote speakers immediately re-register instead of showing stale `"Connected"`, and speakers send `HEARTBEAT` every `1.5s`. Surfaced a top-level `Speakers Connected` banner on Android `HostScreen.kt` and accurate `Searching / Reconnecting` + `Rx / Played / Late` telemetry on `MacSpeakerView.swift`.
+- **How to Verify:**
+  - Automated: `swift test --package-path native/host-mac` passed **10/10 tests** (new `Phase X2` test explicitly verifies `-438s` cross-device clock skew + intentionally dropped ping #7 still syncs and plays `>= 8` Opus frames with `0` late drops). Signed `3.9M` R8 APK (`SyncTheater-1.0.0-mvp.apk`) passed `zipalign -c -P 16 4` and `apksigner verify` (v2 + v3), and `build-mac-app.sh` bundled it into `SyncTheaterHost.app` (relaunched as `PID 10226`).
+  - Manual Test: Re-install the updated APK on your phone from `SyncTheaterHost.app` (`Get Android App` QR on `:9001`), switch Phone to **Host Room**, switch Mac to **Join as Speaker**, confirm Phone's top `Speakers Connected (1)` shows your Mac and Mac shows `RTT` + `SYNCED`, test **880 Hz Test Pulse**, then test **Music File** and **System Audio**.
+- **Next Up:** Wait for user verification of the fixed `Android → Mac` audio/beep/echo behavior before proceeding to **Phase N4: Windows WASAPI Loopback**.
+
+
+### [Step 26] - Phase X2 Acoustic Alignment & Echo-Guard Polish (`v1.0.1-host`) (2026-12-21 01:23)
+- **Goal:** Eliminate Mac speaker lag behind Android Host System Audio playback (`~180–230 ms` gap), lock Echo Guard in System Audio mode so the phone never outputs a 2nd delayed stream, and widen Mac fine-tune offset (`-250..+250 ms`).
+- **Files Created/Modified:**
+  - `native/client-android/app/build.gradle.kts`
+  - `native/client-android/app/src/main/java/com/synctheater/client/HostAudioSources.kt`
+  - `native/client-android/app/src/main/java/com/synctheater/client/SyncPlaybackService.kt`
+  - `native/client-android/app/src/main/cpp/sync_client.cpp`
+  - `native/client-android/app/src/main/java/com/synctheater/client/ui/HostScreen.kt`
+  - `native/host-mac/Sources/SyncHostCore/HostTonePlayer.swift`
+  - `native/host-mac/Sources/SyncHostCore/UdpSpeakerClient.swift`
+  - `native/host-mac/Sources/SyncTheaterHost/SyncHostViewModel.swift`
+  - `native/host-mac/Sources/SyncTheaterHost/MacSpeakerView.swift`
+  - `PROGRESS_LOG.md`
+- **Key Technical Decisions:**
+  - **System Audio vs Music File Lead Timing:** When capturing third-party apps via `AudioPlaybackCapture`, Android continues playing the source app directly on the phone speaker (`~50–80 ms` HAL delay) and cannot be muted by another app. Previously stamping capture + `200 ms` lead made Mac speakers lag `~165–200 ms` behind the phone. Lowered `SetLeadTimeMs` minimum to `15 ms` (`15–400 ms`), tightened `PlaybackAudioCapturer`'s `AudioRecord` buffer (`3x` frames) and `PushPcm48k` stamp deadband (`20 ms`), auto-selected `25 ms` lead in `startHostCapture` (so capture + `25 ms` + Wi-Fi + CoreAudio's `1.25 ms` presentation latency lands right on top of the phone speaker), and `120 ms` lead in `startHostFile`.
+  - **System Audio Echo-Guard Lock:** Locked `hostPlayer_` muted whenever `captureSource == "system"` (preventing accidental unmute from spawning a 2nd delayed output stream in the phone itself) and skipped unnecessary `hostPlayer_.EnqueuePcm48kFrame` work while muted. Kept unmuted Host-as-a-Node sync active for **Music File** mode, where tapping **Host Muted** completely silences the phone.
+  - **Mac Speaker Buffer & Calibration:** Fixed `HostTonePlayer.enqueueLiveFrame` so it evaluates late drops after drift correction (with a `25 ms` startup cushion on frame 1), snapped `UdpSpeakerClient` directly to the median clock offset after the first full ping burst (`hasFullSyncBurst`), widened Mac **Speaker Offset** slider to `-250..+250 ms`, and bumped Android to `versionCode = 5` / `versionName = "1.0.1-host"` visible on the Host header (`HOST v1.0.1`).
+- **How to Verify:**
+  - Automated: `swift test --package-path native/host-mac` passed **10/10 tests**, `build-android-release.sh` built signed `3.9M` R8 APK (`versionCode = 5`), `zipalign -c -P 16 4` & `apksigner verify` (v2+v3) passed, and `build-mac-app.sh` bundled it into `SyncTheaterHost.app` (`PID 11488`).
+  - Manual Test: Install the updated `v1.0.1-host` APK from `SyncTheaterHost.app` (`Show QR → Get Android App`), confirm `HOST v1.0.1` shows on your phone's Host header, test **Music File** (full mutual Mute & zero echo between Phone + Mac) and **System Audio** (`25 ms` Low-Lag + Echo Guard ON, fine-tuning Mac's `-250..+250 ms` slider if needed for room alignment).
+- **Next Up:** Wait for user verification before moving to **Phase N4: Windows WASAPI Loopback**.
+
+
+### [Step 27] - Fix Mac Speaker Audio Gaps (Timestamp Deadband, 50 ms System Audio Lead & Jitter Cushion) (2026-12-21 01:32)
+- **Goal:** Eliminate intermittent silence gaps/spaces on MacBook speakers when streaming from an Android Host.
+- **Files Created/Modified:**
+  - `native/client-android/app/src/main/cpp/sync_client.cpp`
+  - `native/client-android/app/src/main/java/com/synctheater/client/SyncPlaybackService.kt`
+  - `native/host-mac/Sources/SyncHostCore/HostTonePlayer.swift`
+  - `PROGRESS_LOG.md`
+- **Key Technical Decisions:**
+  - Widened `PushPcm48k` timestamp re-anchor deadband in `sync_client.cpp` from `20 ms` to `80 ms` so normal Android `AudioRecord` scheduler wake-up jitter never forces forward timestamp jumps that create silence gaps in the Mac ring buffer.
+  - Raised `System Audio` default lead time in `SyncPlaybackService.kt` from `25 ms` to `50 ms` so campus/hotspot Wi-Fi jitter doesn't starve the playback buffer.
+  - Widened `HostTonePlayer.enqueueLiveFrame` smooth-nudge ceiling from `45 ms` to `75 ms` and added a `<= 35 ms` late-arrival recovery write (`renderedSamples + 96`) instead of dropping packets into silence gaps.
+- **How to Verify:**
+  - Automated: `swift test --package-path native/host-mac` passed **10/10 tests**, `build-android-release.sh` built signed `3.9M` APK, and `build-mac-app.sh` bundled and relaunched `SyncTheaterHost.app`.
+  - Manual Test: Update phone APK via `Get Android App (:9001)` in `SyncTheaterHost.app` if testing `System Audio`, or test directly in **Join as Speaker** on Mac; verify continuous, gap-free audio playback and `Late 0` in **Audio Pipeline Telemetry**.
+- **Next Up:** Wait for user confirmation before proceeding to **Phase N4: Windows WASAPI Loopback**.

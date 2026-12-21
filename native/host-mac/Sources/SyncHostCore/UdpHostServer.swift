@@ -315,6 +315,14 @@ public final class UdpHostServer: @unchecked Sendable {
         sendPacket(ack, to: endpoint)
         sendDeviceConfig(for: node, timestampUs: nowUs)
         onEvent?(.nodeHeartbeat(node))
+      } else {
+        let unreg = SyncPacket(
+          packetType: .unregister,
+          nodeId: packet.nodeId,
+          seq: packet.seq,
+          timestampUs: nowUs
+        )
+        sendPacket(unreg, to: endpoint)
       }
 
     case .unregister:
@@ -337,11 +345,13 @@ public final class UdpHostServer: @unchecked Sendable {
         nodeId: 0,
         seq: packet.seq,
         timestampUs: nowUs,
+        meta: UInt16(SYNC_PLATFORM_MACOS.rawValue),
         payload: ackPayload
       )
       sendPacket(reply, to: endpoint)
 
     case .syncPing:
+      _ = registry.recordHeartbeat(endpoint: endpoint, nodeId: packet.nodeId, nowUs: nowUs)
       let pongPayload = PacketCodec.encodeSyncPong(
         SyncPongData(
           serverReceiveUs: nowUs,

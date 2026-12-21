@@ -148,3 +148,11 @@
 5173	5327	1797774047301241000	_deps/opus-build/libopus.a	9032e7627e6c1399
 2	7126	1797774049077067954	CMakeFiles/synctheater_native.dir/sync_client.cpp.o	a9c379a332534931
 7131	7227	1797774049193841615	/Users/aadish/Desktop/SyncIT/native/client-android/app/build/intermediates/cxx/RelWithDebInfo/4a1n1i3q/obj/armeabi-v7a/libsynctheater_native.so	cd55a3c6043268ca
+3	1203	1797787268423263960	CMakeFiles/synctheater_native.dir/sync_client.cpp.o	a9c379a332534931
+1204	1255	1797787268485564035	/Users/aadish/Desktop/SyncIT/native/client-android/app/build/intermediates/cxx/RelWithDebInfo/4a1n1i3q/obj/armeabi-v7a/libsynctheater_native.so	cd55a3c6043268ca
+6	4860	1797795425432273490	CMakeFiles/synctheater_native.dir/sync_client.cpp.o	a9c379a332534931
+4860	4963	1797795425543960565	/Users/aadish/Desktop/SyncIT/native/client-android/app/build/intermediates/cxx/RelWithDebInfo/4a1n1i3q/obj/armeabi-v7a/libsynctheater_native.so	cd55a3c6043268ca
+7	6486	1797796238152592109	CMakeFiles/synctheater_native.dir/sync_client.cpp.o	a9c379a332534931
+6487	6623	1797796238311030417	/Users/aadish/Desktop/SyncIT/native/client-android/app/build/intermediates/cxx/RelWithDebInfo/4a1n1i3q/obj/armeabi-v7a/libsynctheater_native.so	cd55a3c6043268ca
+6	5810	1797796788474732212	CMakeFiles/synctheater_native.dir/sync_client.cpp.o	a9c379a332534931
+5810	5960	1797796788634485436	/Users/aadish/Desktop/SyncIT/native/client-android/app/build/intermediates/cxx/RelWithDebInfo/4a1n1i3q/obj/armeabi-v7a/libsynctheater_native.so	cd55a3c6043268ca

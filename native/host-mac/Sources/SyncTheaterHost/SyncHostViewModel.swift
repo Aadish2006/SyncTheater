@@ -9,8 +9,14 @@ public enum QrShareMode: String, CaseIterable, Hashable {
   case getAndroidApp = "Get Android App"
 }
 
+public enum AppOperationMode: String, CaseIterable, Hashable {
+  case host = "Host Room"
+  case speaker = "Join as Speaker"
+}
+
 @MainActor
 public final class SyncHostViewModel: ObservableObject {
+  @Published public var appMode: AppOperationMode = .host
   @Published public var selectedAddress: String
   @Published public var interfaceCandidates: [LanInterfaceCandidate]
   @Published public var hostConfig: DeviceConfigData = DeviceConfigData()
@@ -23,11 +29,22 @@ public final class SyncHostViewModel: ObservableObject {
   @Published public var apkShareAvailable: Bool = false
   @Published public var apkPort: UInt16 = 9001
 
+  // Phase X1 Speaker Mode (Mac joins another Host)
+  @Published public var speakerTelemetry: SpeakerClientTelemetry = SpeakerClientTelemetry()
+  @Published public var discoveredHosts: [DiscoveredSyncHost] = []
+  @Published public var isScanningHosts: Bool = false
+  @Published public var manualHostIp: String = ""
+  @Published public var manualHostPort: String = "9000"
+  @Published public var macSpeakerName: String = Host.current().localizedName ?? "MacBook Speaker"
+  @Published public var speakerOffsetMs: Double = 0
+  @Published public var speakerMuted: Bool = false
+
   public let port: UInt16
   private let tonePlayer = HostTonePlayer()
   private var server: UdpHostServer?
   private var coordinator: LiveStreamCoordinator?
   private var apkServer: ApkHttpServer?
+  private var speakerClient: UdpSpeakerClient?
   private var refreshTimer: Timer?
 
   public init(port: UInt16 = UInt16(SYNC_DEFAULT_PORT)) {
@@ -56,13 +73,29 @@ public final class SyncHostViewModel: ObservableObject {
   }
 
   private func bootEngine() {
+    do {
+      try tonePlayer.start()
+      if speakerClient == nil {
+        speakerClient = try UdpSpeakerClient(player: tonePlayer) { [weak self] snap in
+          Task { @MainActor [weak self] in
+            self?.speakerTelemetry = snap
+          }
+        }
+      }
+      startHostModeEngines()
+    } catch {
+      startupError = "Could not start audio engine: \(error.localizedDescription)"
+    }
+  }
+
+  private func startHostModeEngines() {
+    guard server == nil else { return }
     let srv = UdpHostServer(port: port) { [weak self] _ in
       Task { @MainActor [weak self] in
         self?.refreshNodes()
       }
     }
     do {
-      try tonePlayer.start()
       try srv.start()
       let coord = try LiveStreamCoordinator(
         server: srv,
@@ -77,6 +110,7 @@ public final class SyncHostViewModel: ObservableObject {
       self.coordinator = coord
       self.telemetry = coord.currentTelemetry()
       self.hostConfig = tonePlayer.currentSpatialConfig()
+      self.startupError = nil
       self.refreshNodes()
 
       refreshTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
@@ -95,8 +129,83 @@ public final class SyncHostViewModel: ObservableObject {
         }
       }
     } catch {
-      startupError = "Could not start UDP/\(port) or audio engine: \(error.localizedDescription)"
+      startupError = "Could not bind UDP/\(port): \(error.localizedDescription)"
     }
+  }
+
+  private func stopHostModeEngines() {
+    refreshTimer?.invalidate()
+    refreshTimer = nil
+    coordinator?.stop()
+    coordinator = nil
+    server?.stop()
+    server = nil
+    apkServer?.stop()
+    apkServer = nil
+    nodes = []
+  }
+
+  public func switchAppMode(_ nextMode: AppOperationMode) {
+    guard appMode != nextMode else { return }
+    appMode = nextMode
+    startupError = nil
+    if nextMode == .speaker {
+      stopHostModeEngines()
+      scanNearbyHosts()
+    } else {
+      speakerClient?.stop()
+      startHostModeEngines()
+    }
+  }
+
+  public func scanNearbyHosts() {
+    guard !isScanningHosts else { return }
+    let probePort = UInt16(manualHostPort) ?? port
+    isScanningHosts = true
+    Task.detached { [probePort] in
+      let found = UdpSpeakerClient.discoverHosts(port: probePort, timeoutMs: 450)
+      await MainActor.run { [weak self] in
+        self?.discoveredHosts = found
+        self?.isScanningHosts = false
+      }
+    }
+  }
+
+  public func connectAsSpeaker(hostIp: String, port: UInt16, hostName: String = "") {
+    let cleanIp = hostIp.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !cleanIp.isEmpty else {
+      startupError = "Enter a Host LAN IP or select a Nearby Host."
+      return
+    }
+    startupError = nil
+    manualHostIp = cleanIp
+    manualHostPort = "\(port)"
+    speakerClient?.setManualOffsetMs(Int(speakerOffsetMs.rounded()))
+    speakerClient?.setLocalMuted(speakerMuted)
+    let name = macSpeakerName.trimmingCharacters(in: .whitespacesAndNewlines)
+    let ok = speakerClient?.start(
+      hostIp: cleanIp,
+      port: port,
+      label: name.isEmpty ? "MacBook Speaker" : name,
+      hostName: hostName
+    ) ?? false
+    if !ok {
+      startupError = "Invalid Host IP address: \(cleanIp)"
+    }
+  }
+
+  public func disconnectSpeaker() {
+    speakerClient?.stop()
+  }
+
+  public func setSpeakerOffsetMs(_ ms: Double) {
+    speakerOffsetMs = max(-250, min(250, ms))
+    speakerClient?.setManualOffsetMs(Int(speakerOffsetMs.rounded()))
+  }
+
+  public func toggleSpeakerMute() {
+    speakerMuted.toggle()
+    speakerClient?.setLocalMuted(speakerMuted)
   }
 
   private func locateBundledOrDevApk() -> URL? {
@@ -112,12 +221,9 @@ public final class SyncHostViewModel: ObservableObject {
   }
 
   public func shutdown() {
-    refreshTimer?.invalidate()
-    refreshTimer = nil
-    coordinator?.stop()
+    speakerClient?.stop()
+    stopHostModeEngines()
     tonePlayer.stop()
-    server?.stop()
-    apkServer?.stop()
   }
 
   public func refreshNetwork() {

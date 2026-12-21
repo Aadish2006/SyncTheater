@@ -96,6 +96,13 @@ typedef enum SyncSpeakerRole {
   SYNC_ROLE_REAR_RIGHT = 4
 } SyncSpeakerRole;
 
+typedef enum SyncHostPlatform {
+  SYNC_PLATFORM_UNKNOWN = 0,
+  SYNC_PLATFORM_MACOS = 1,
+  SYNC_PLATFORM_ANDROID = 2,
+  SYNC_PLATFORM_WINDOWS = 3
+} SyncHostPlatform;
+
 typedef struct SyncTestTonePayload {
   uint16_t frequencyHz;
   uint16_t durationMs;

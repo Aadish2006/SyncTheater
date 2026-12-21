@@ -51,14 +51,25 @@ Because browser audio pipelines (Android ~128 ms HAL + WebRTC NetEQ jitter buffe
 ### Phase M3: Native macOS Host Control App (`SyncTheaterHost.app`) *(Completed & Verified)*
 - Build a standalone SwiftUI + AppKit `.app` wrapping `SyncHostCore` directly (Menu Bar + Theater Dashboard with matching calm landscape/sheet UI, `CIQRCodeGenerator` QR code, network interface picker, Host mute/lead controls, one-click presets, and per-speaker Role/Volume/HPF/Offset cards + clean TCC System Audio permission bundle).
 
-### Phase M4: Shareable Signed APK, Icons & Local Wi-Fi Installer *(Implemented — Pending Final Verification)*
+### Phase M4: Shareable Signed APK, Icons & Local Wi-Fi Installer *(Completed & Verified)*
 - Add matching Mac + Android app icons, signed multi-ABI (`arm64-v8a` + `armeabi-v7a`) Release APK (`1.0.0-mvp`), built-in HTTP APK share server (`:9001`) with "Get Android App" QR in `SyncTheaterHost.app`, and `INSTALL.md`.
 
 ---
 
-### Phase N4: Windows WASAPI Loopback & Polish *(Post-MVP — Next Up)*
-- Add Windows Host capture via **WASAPI Loopback** (`native/host-win`) implementing the exact same `sync_packet.h` UDP Unicast + Opus protocol.
-- Add multi-platform packaging polish.
+## Cross-Platform Host Expansion (Android ⇄ Mac ⇄ Windows)
+
+### Phase X1: Mac "Speaker Mode (Join Room)" & Platform Discovery *(Completed & Verified)*
+- Tag `SYNC_PKT_DISCOVER_ACK` `meta` with `SyncHostPlatform` (`macOS` / `Android` / `Windows`) while keeping the 36-byte payload unchanged.
+- Add `libopus` decoding (`CSyncOpus` + `OpusStreamDecoder`), `UdpSpeakerClient` (UDP discovery, `REGISTER`, 15-ping NTP clock sync, `DEVICE_CONFIG` sync, and drift-nudged `HostTonePlayer` playback) inside `SyncHostCore`.
+- Add a **Host Room / Join as Speaker** mode switcher inside `SyncTheaterHost.app` so any MacBook can act as a synchronized speaker (`Mac → Mac` or `Android → Mac`).
+
+### Phase X2: Android Host Mode (System Audio + Local Files + Built-in APK Share) *(Implemented — Pending Verification)*
+- Add C++ `UdpHostSession` + `libopus` encoding (`opus_encoder`), `MediaProjection` + `AudioPlaybackCapture` (Android 10+) and local MP3/WAV/M4A/FLAC file broadcasting (`MediaExtractor` + `MediaCodec`), Host-as-a-Node delayed playback, Android `:9001` HTTP APK sharing (`applicationInfo.sourceDir`), and Compose Host Room dashboard.
+
+---
+
+### Phase N4: Windows WASAPI Loopback & Speaker Mode *(After Cross-Platform Host Track)*
+- Add Windows Host capture + Speaker Mode via **WASAPI Loopback** (`native/host-win`) implementing the exact same `sync_packet.h` UDP Unicast + Opus protocol.
 
 ---
 

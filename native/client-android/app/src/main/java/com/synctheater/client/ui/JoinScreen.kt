@@ -83,6 +83,7 @@ fun JoinScreen(
   onRemoveRecent: (RecentHost) -> Unit,
   onConnectManual: () -> Unit,
   onAlertIconClick: () -> Unit,
+  onSwitchToHostMode: () -> Unit = {},
 ) {
   val topHost = discoveredHosts.firstOrNull()
 
@@ -98,6 +99,51 @@ fun JoinScreen(
       hasAlertDot = bluetoothWarning || !errorBanner.isNullOrBlank(),
       onRightActionClick = onAlertIconClick,
     )
+
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 20.dp),
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      Surface(
+        modifier = Modifier
+          .weight(1f)
+          .height(38.dp)
+          .clip(RoundedCornerShape(14.dp)),
+        shape = RoundedCornerShape(14.dp),
+        color = SyncColors.MintPrimary,
+      ) {
+        Box(contentAlignment = Alignment.Center) {
+          Text(
+            text = "Join Room",
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Bold,
+            color = SyncColors.PureWhite,
+          )
+        }
+      }
+      Surface(
+        modifier = Modifier
+          .weight(1f)
+          .height(38.dp)
+          .clip(RoundedCornerShape(14.dp))
+          .clickable(onClick = onSwitchToHostMode),
+        shape = RoundedCornerShape(14.dp),
+        color = SyncColors.DeepPineCard,
+      ) {
+        Box(contentAlignment = Alignment.Center) {
+          Text(
+            text = "Host Room",
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+            color = SyncColors.PastelSage,
+          )
+        }
+      }
+    }
+
+    Spacer(Modifier.height(12.dp))
 
     if (selectedTab == SyncTab.HOME || selectedTab == SyncTab.DISCOVER) {
       Column(
@@ -127,7 +173,7 @@ fun JoinScreen(
             badgeTint = SyncColors.PastelCoral,
             medallionColor = SyncColors.PastelCoral,
             title = topHost.hostName,
-            body = "${topHost.hostIp}:${topHost.port} · ${topHost.nodeCount} speaker(s)" +
+            body = "${topHost.platform.label} · ${topHost.hostIp}:${topHost.port} · ${topHost.nodeCount} speaker(s)" +
               if (topHost.isStreaming) " · Streaming live" else " · Waiting to stream",
             actionLabel = "Join this room",
             onClick = { onConnectDiscovered(topHost) },
@@ -297,13 +343,30 @@ fun JoinScreen(
                   modifier = Modifier.fillMaxWidth(),
                 ) {
                   Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                      text = if (host.isStreaming) "LIVE ON WI-FI" else "READY TO JOIN",
-                      fontSize = 10.sp,
-                      letterSpacing = 0.8.sp,
-                      fontWeight = FontWeight.Bold,
-                      color = if (host.isStreaming) SyncColors.MintDark else SyncColors.LinkTeal,
-                    )
+                    Row(
+                      verticalAlignment = Alignment.CenterVertically,
+                      horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                      Text(
+                        text = if (host.isStreaming) "LIVE ON WI-FI" else "READY TO JOIN",
+                        fontSize = 10.sp,
+                        letterSpacing = 0.8.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (host.isStreaming) SyncColors.MintDark else SyncColors.LinkTeal,
+                      )
+                      Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = SyncColors.PastelSky,
+                      ) {
+                        Text(
+                          text = host.platform.label,
+                          fontSize = 10.sp,
+                          fontWeight = FontWeight.Bold,
+                          color = SyncColors.InkDark,
+                          modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
+                      }
+                    }
                     Spacer(Modifier.height(2.dp))
                     Text(
                       text = host.hostName,

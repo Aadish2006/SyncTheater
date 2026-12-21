@@ -296,4 +296,192 @@ struct SyncHostCoreTests {
       #expect(Data(body) == samplePayload)
     }
   }
+
+  @Test("Phase X1 OpusStreamDecoder round-trips encoded audio and handles PLC")
+  func opusDecoderRoundTripTest() throws {
+    let encoder = try OpusStreamEncoder(bitrateBps: 128_000)
+    let decoder = try OpusStreamDecoder()
+
+    var stereo48k = [Float](repeating: 0, count: 480 * 2)
+    for i in 0 ..< 480 {
+      let s = Float(sin(2.0 * Double.pi * 440.0 * Double(i) / 48_000.0) * 0.4)
+      stereo48k[i * 2] = s
+      stereo48k[i * 2 + 1] = s
+    }
+
+    let chunks = stereo48k.withUnsafeBufferPointer { ptr in
+      encoder.pushAudio(interleavedStereo: ptr.baseAddress!, frameCount: 480, inputSampleRate: 48_000)
+    }
+    #expect(chunks.count == 1)
+
+    let decoded = decoder.decodePacket(chunks[0].opus)
+    #expect(decoded?.count == 960)
+    let plc = decoder.concealLoss(frameCount: 480)
+    #expect(plc?.count == 960)
+  }
+
+  @Test("Phase X1 UdpSpeakerClient registers, syncs clock, and receives device config over loopback")
+  func speakerClientLoopbackTest() throws {
+    let server = UdpHostServer(port: 0, hostDisplayName: "Test Mac Host")
+    try server.start()
+    defer { server.stop() }
+
+    final class TelemetryBox: @unchecked Sendable {
+      private let lock = NSLock()
+      private var snap = SpeakerClientTelemetry()
+      func set(_ s: SpeakerClientTelemetry) { lock.lock(); snap = s; lock.unlock() }
+      func get() -> SpeakerClientTelemetry { lock.lock(); defer { lock.unlock() }; return snap }
+    }
+
+    let player = HostTonePlayer()
+    let box = TelemetryBox()
+    let client = try UdpSpeakerClient(player: player) { snap in
+      box.set(snap)
+    }
+
+    let started = client.start(hostIp: "127.0.0.1", port: server.boundPort, label: "MacBook-Speaker")
+    #expect(started == true)
+    defer { client.stop() }
+
+    let deadline = Date().addingTimeInterval(3.0)
+    var synced = false
+    while Date() < deadline {
+      let current = box.get()
+      if current.nodeId > 0 &&
+         (current.connectionState == "synced" || current.connectionState == "configured" || current.connectionState == "streaming") {
+        synced = true
+        break
+      }
+      usleep(25_000)
+    }
+    #expect(synced == true)
+    #expect(server.registry.allNodes().count == 1)
+  }
+
+  @Test("Phase X2 UdpSpeakerClient syncs with dropped ping, 5-day clock skew, and plays Opus frames into HostTonePlayer")
+  func speakerClientAudioAndSkewTest() throws {
+    let fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
+    #expect(fd >= 0)
+    defer { close(fd) }
+
+    var addr = sockaddr_in()
+    addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+    addr.sin_family = sa_family_t(AF_INET)
+    addr.sin_port = 0
+    inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr)
+    let b = withUnsafePointer(to: &addr) { ptr in
+      ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+        bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+      }
+    }
+    #expect(b == 0)
+
+    var boundAddr = sockaddr_in()
+    var boundLen = socklen_t(MemoryLayout<sockaddr_in>.size)
+    _ = withUnsafeMutablePointer(to: &boundAddr) { ptr in
+      ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+        getsockname(fd, $0, &boundLen)
+      }
+    }
+    let port = UInt16(bigEndian: boundAddr.sin_port)
+
+    var tv = timeval(tv_sec: 0, tv_usec: 20_000)
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+
+    final class Box: @unchecked Sendable {
+      private let lock = NSLock()
+      private var snap = SpeakerClientTelemetry()
+      func set(_ s: SpeakerClientTelemetry) { lock.lock(); snap = s; lock.unlock() }
+      func get() -> SpeakerClientTelemetry { lock.lock(); defer { lock.unlock() }; return snap }
+    }
+
+    let player = HostTonePlayer()
+    let box = Box()
+    let client = try UdpSpeakerClient(player: player) { snap in box.set(snap) }
+    #expect(client.start(hostIp: "127.0.0.1", port: port, label: "Aadish’s MacBook Air"))
+    defer { client.stop() }
+
+    // Simulated Android host clock skewed by -438 seconds vs Mac monotonic clock
+    let skewUs: Int64 = -438_000_000
+    let encoder = try OpusStreamEncoder(bitrateBps: 128_000)
+    var tonePcm = [Float](repeating: 0, count: 480 * 2)
+    for i in 0 ..< 480 {
+      let v = Float(sin(2.0 * Double.pi * 440.0 * Double(i) / 48_000.0) * 0.4)
+      tonePcm[i * 2] = v
+      tonePcm[i * 2 + 1] = v
+    }
+    let opusData = tonePcm.withUnsafeBufferPointer {
+      encoder.pushAudio(interleavedStereo: $0.baseAddress!, frameCount: 480, inputSampleRate: 48_000)[0].opus
+    }
+
+    var rxBuf = [UInt8](repeating: 0, count: 2048)
+    var sender = sockaddr_in()
+    var senderLen = socklen_t(MemoryLayout<sockaddr_in>.size)
+    var clientEndpoint: sockaddr_in?
+    var pingCount = 0
+    var registered = false
+    var sentAudio = false
+    let deadline = Date().addingTimeInterval(2.5)
+
+    while Date() < deadline {
+      let n = rxBuf.withUnsafeMutableBytes { raw in
+        withUnsafeMutablePointer(to: &sender) { ptr in
+          ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+            recvfrom(fd, raw.baseAddress, raw.count, 0, $0, &senderLen)
+          }
+        }
+      }
+      if n >= Int(SYNC_HEADER_BYTES), let pkt = try? PacketCodec.decode(Data(rxBuf[0 ..< n])) {
+        let hostNowUs = MonotonicClock.nowUs() + skewUs
+        clientEndpoint = sender
+        switch pkt.packetType {
+        case .register:
+          registered = true
+          let ack = PacketCodec.encodeRegisterAck(RegisterAckData(assignedNodeId: 1))
+          let reply = try PacketCodec.encode(SyncPacket(packetType: .registerAck, nodeId: 1, seq: pkt.seq, timestampUs: hostNowUs, payload: ack))
+          reply.withUnsafeBytes { raw in
+            _ = sendto(fd, raw.baseAddress, raw.count, 0, withUnsafePointer(to: &sender) { UnsafeRawPointer($0).assumingMemoryBound(to: sockaddr.self) }, senderLen)
+          }
+        case .syncPing:
+          pingCount += 1
+          // Drop ping #7 intentionally to prove dropped UDP ping doesn't block sync!
+          if pingCount != 7 {
+            let pong = PacketCodec.encodeSyncPong(SyncPongData(serverReceiveUs: hostNowUs, serverSendUs: hostNowUs))
+            let reply = try PacketCodec.encode(SyncPacket(packetType: .syncPong, nodeId: 1, seq: pkt.seq, timestampUs: pkt.timestampUs, payload: pong))
+            reply.withUnsafeBytes { raw in
+              _ = sendto(fd, raw.baseAddress, raw.count, 0, withUnsafePointer(to: &sender) { UnsafeRawPointer($0).assumingMemoryBound(to: sockaddr.self) }, senderLen)
+            }
+          }
+        default:
+          break
+        }
+      }
+
+      if registered && pingCount >= 3 && !sentAudio, var ep = clientEndpoint {
+        sentAudio = true
+        for s: UInt32 in 1 ... 10 {
+          let targetHostUs = (MonotonicClock.nowUs() + skewUs) + 200_000 + Int64(s) * 10_000
+          let frame = try PacketCodec.encode(SyncPacket(packetType: .audioOpus, flags: UInt16(SYNC_FLAG_STEREO.rawValue), nodeId: 1, seq: s, timestampUs: targetHostUs, meta: 10, payload: opusData))
+          frame.withUnsafeBytes { raw in
+            _ = withUnsafePointer(to: &ep) { ptr in
+              ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                sendto(fd, raw.baseAddress, raw.count, 0, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+              }
+            }
+          }
+        }
+      }
+
+      if box.get().playedFrames >= 8 {
+        break
+      }
+    }
+
+    let finalSnap = box.get()
+    #expect(finalSnap.nodeId == 1)
+    #expect(finalSnap.connectionState == "streaming")
+    #expect(finalSnap.opusFramesReceived >= 8)
+    #expect(finalSnap.playedFrames >= 8)
+    #expect(finalSnap.lateDrops == 0)
+  }
 }

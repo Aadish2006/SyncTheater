@@ -1,6 +1,7 @@
 package com.synctheater.client
 
 import android.Manifest
+import android.app.Activity
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
@@ -9,6 +10,7 @@ import android.graphics.Color
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
@@ -17,6 +19,7 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
@@ -33,6 +36,7 @@ import androidx.core.content.ContextCompat
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import com.synctheater.client.ui.BottomDockBar
+import com.synctheater.client.ui.HostDashboardScreen
 import com.synctheater.client.ui.JoinScreen
 import com.synctheater.client.ui.SyncColors
 import com.synctheater.client.ui.SyncTab
@@ -42,8 +46,17 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+private enum class AppMode {
+  JOIN,
+  HOST,
+}
+
 class MainActivity : ComponentActivity() {
   private val snapshotState = mutableStateOf(SyncPlaybackService.currentSnapshot())
+  private val hostSnapshotState = mutableStateOf(SyncPlaybackService.currentHostSnapshot())
+  private val appModeState = mutableStateOf(
+    if (SyncPlaybackService.currentHostSnapshot().isHosting) AppMode.HOST else AppMode.JOIN,
+  )
   private val bluetoothWarningState = mutableStateOf(false)
   private val manualOffsetState = mutableIntStateOf(0)
   private val keepScreenOnState = mutableStateOf(false)
@@ -71,6 +84,10 @@ class MainActivity : ComponentActivity() {
     }
   }
 
+  private val hostSnapshotListener: (HostSnapshot) -> Unit = { snap ->
+    hostSnapshotState.value = snap
+  }
+
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge(
       statusBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
@@ -95,6 +112,8 @@ class MainActivity : ComponentActivity() {
 
     setContent {
       val snapshot by snapshotState
+      val hostSnapshot by hostSnapshotState
+      val appMode by appModeState
       val btWarning by bluetoothWarningState
       val manualOffset by manualOffsetState
       val keepScreenOn by keepScreenOnState
@@ -137,9 +156,37 @@ class MainActivity : ComponentActivity() {
           errorBannerState.value = null
           hostIpInputState.value = parsed.hostIp
           portInputState.value = parsed.port.toString()
+          appModeState.value = AppMode.JOIN
           startSession(parsed.hostIp, parsed.port, parsed.hostName)
         } else {
           errorBannerState.value = "Unrecognized QR content: $contents"
+        }
+      }
+
+      val pickMusicLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+      ) { uri ->
+        if (uri != null) {
+          runCatching {
+            contentResolver.takePersistableUriPermission(
+              uri,
+              Intent.FLAG_GRANT_READ_URI_PERMISSION,
+            )
+          }
+          SyncPlaybackService.startHostFileStream(this@MainActivity, uri)
+        }
+      }
+
+      val projectionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+      ) { result ->
+        val data = result.data
+        if (result.resultCode == Activity.RESULT_OK && data != null) {
+          SyncPlaybackService.startHostSystemCapture(
+            this@MainActivity,
+            result.resultCode,
+            data,
+          )
         }
       }
 
@@ -166,6 +213,44 @@ class MainActivity : ComponentActivity() {
                 onToggleMute = { SyncPlaybackService.toggleMute(this@MainActivity) },
                 onDisconnect = { SyncPlaybackService.stopConnection(this@MainActivity) },
                 onSelectTab = { selectedTab = it },
+              )
+            } else if (appMode == AppMode.HOST || hostSnapshot.isHosting) {
+              HostDashboardScreen(
+                selectedTab = selectedTab,
+                hostState = hostSnapshot,
+                hostDisplayName = speakerName.ifBlank { Build.MODEL ?: "Android Host" },
+                onSwitchToJoinMode = {
+                  if (hostSnapshot.isHosting) {
+                    SyncPlaybackService.stopHostRoom(this@MainActivity)
+                  }
+                  appModeState.value = AppMode.JOIN
+                },
+                onStartHostRoom = { startHostSession() },
+                onStopHostRoom = {
+                  SyncPlaybackService.stopHostRoom(this@MainActivity)
+                },
+                onPickMusicFile = { pickMusicLauncher.launch(arrayOf("audio/*")) },
+                onToggleFilePause = { SyncPlaybackService.toggleHostFilePause(this@MainActivity) },
+                onSeekFileSec = { sec -> SyncPlaybackService.seekHostFile(this@MainActivity, sec) },
+                onRequestSystemCapture = {
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                    projectionLauncher.launch(mpm.createScreenCaptureIntent())
+                  }
+                },
+                onStopSource = { SyncPlaybackService.stopHostAudioSource(this@MainActivity) },
+                onToggleHostMute = { SyncPlaybackService.toggleHostMute(this@MainActivity) },
+                onFireTestPulse = { SyncPlaybackService.fireHostTestPulse() },
+                onLeadTimeChange = { ms -> SyncPlaybackService.setHostLeadTimeMs(ms) },
+                onHostConfigChange = { role, hpf, vol ->
+                  SyncPlaybackService.setHostConfig(role, hpf, vol)
+                },
+                onNodeConfigChange = { nodeId, role, hpf, vol, off ->
+                  SyncPlaybackService.setHostNodeConfig(nodeId, role, hpf, vol, off)
+                },
+                onApplyPresetAllFull = { SyncPlaybackService.applyHostPresetAllFull() },
+                onApplyPresetStereo = { SyncPlaybackService.applyHostPresetStereoPair() },
+                onApplyPresetMovieHpf = { SyncPlaybackService.applyHostPresetMovieHpf() },
               )
             } else {
               JoinScreen(
@@ -251,6 +336,12 @@ class MainActivity : ComponentActivity() {
                   }
                 },
                 onAlertIconClick = { selectedTab = SyncTab.AUDIO },
+                onSwitchToHostMode = {
+                  appModeState.value = AppMode.HOST
+                  if (!hostSnapshot.isHosting) {
+                    startHostSession()
+                  }
+                },
               )
             }
 
@@ -269,9 +360,11 @@ class MainActivity : ComponentActivity() {
   override fun onStart() {
     super.onStart()
     SyncPlaybackService.addListener(snapshotListener)
+    SyncPlaybackService.addHostListener(hostSnapshotListener)
   }
 
   override fun onStop() {
+    SyncPlaybackService.removeHostListener(hostSnapshotListener)
     SyncPlaybackService.removeListener(snapshotListener)
     super.onStop()
   }
@@ -292,6 +385,7 @@ class MainActivity : ComponentActivity() {
     hostIpInputState.value = target.hostIp
     portInputState.value = target.port.toString()
     errorBannerState.value = null
+    appModeState.value = AppMode.JOIN
     startSession(target.hostIp, target.port, target.hostName)
   }
 
@@ -342,6 +436,17 @@ class MainActivity : ComponentActivity() {
       label = label,
       manualOffsetMs = manualOffsetState.intValue,
       hostName = hostName,
+    )
+  }
+
+  private fun startHostSession() {
+    val label = speakerNameState.value.trim().ifEmpty { Build.MODEL ?: "Android Host" }
+    val hostPort = portInputState.value.toIntOrNull()?.takeIf { it in 1024..65535 } ?: 9000
+    ensureNotificationPermissionIfNeeded()
+    SyncPlaybackService.startHostRoom(
+      context = this,
+      port = hostPort,
+      hostName = label,
     )
   }
 }

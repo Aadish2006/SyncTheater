@@ -62,11 +62,19 @@ struct HostDashboardView: View {
     ScrollView {
       VStack(spacing: 0) {
         MacScenicHeaderHero(
-          eyebrow: vm.telemetry.isStreaming
-            ? "STREAMING · \(vm.telemetry.sampleRateHz / 1000) KHZ OPUS"
-            : "UDP UNICAST · PORT \(vm.activePort)",
-          headline: "SyncTheater Host",
-          activeDot: vm.telemetry.isStreaming || !vm.nodes.isEmpty,
+          eyebrow: vm.appMode == .speaker
+            ? (vm.speakerTelemetry.isRunning
+                ? "SPEAKER · \(vm.speakerTelemetry.connectionState.uppercased())"
+                : "SPEAKER MODE · JOIN ANY HOST")
+            : (vm.telemetry.isStreaming
+                ? "STREAMING · \(vm.telemetry.sampleRateHz / 1000) KHZ OPUS"
+                : "UDP UNICAST · PORT \(vm.activePort)"),
+          headline: vm.appMode == .speaker && vm.speakerTelemetry.isRunning
+            ? vm.speakerTelemetry.hostName
+            : "SyncTheater Mac",
+          activeDot: vm.appMode == .speaker
+            ? vm.speakerTelemetry.isRunning
+            : (vm.telemetry.isStreaming || !vm.nodes.isEmpty),
           onToggleQr: {
             withAnimation(.easeInOut(duration: 0.2)) {
               vm.showQrSheet.toggle()
@@ -74,8 +82,21 @@ struct HostDashboardView: View {
           }
         )
 
-        // Deep Pine Upper Section
-        VStack(alignment: .leading, spacing: 14) {
+        // Mode Switcher + Error Banner inside DeepPine
+        VStack(alignment: .leading, spacing: 12) {
+          Picker(
+            "App Mode",
+            selection: Binding(
+              get: { vm.appMode },
+              set: { vm.switchAppMode($0) }
+            )
+          ) {
+            ForEach(AppOperationMode.allCases, id: \.self) { mode in
+              Text(mode.rawValue).tag(mode)
+            }
+          }
+          .pickerStyle(.segmented)
+
           if let err = vm.startupError {
             Text(err)
               .font(.system(size: 12.5, weight: .medium))
@@ -85,7 +106,16 @@ struct HostDashboardView: View {
               .background(SyncMacColors.roseSoft.opacity(0.85))
               .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
           }
+        }
+        .padding(.horizontal, 20)
+        .padding(.bottom, 12)
+        .background(SyncMacColors.deepPine)
 
+        if vm.appMode == .speaker {
+          MacSpeakerStageView(vm: vm)
+        } else {
+        // Deep Pine Upper Section
+        VStack(alignment: .leading, spacing: 14) {
           if vm.telemetry.silenceDetected {
             VStack(alignment: .leading, spacing: 8) {
               Text("Captured Silence (Peak = 0.0)")
@@ -370,6 +400,7 @@ struct HostDashboardView: View {
             topTrailingRadius: 28
           )
         )
+        }
       }
       .background(SyncMacColors.deepPine)
     }

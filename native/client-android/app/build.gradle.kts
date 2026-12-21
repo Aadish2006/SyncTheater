@@ -21,8 +21,8 @@ android {
     applicationId = "com.synctheater.client"
     minSdk = 28
     targetSdk = 36
-    versionCode = 4
-    versionName = "1.0.0-mvp"
+    versionCode = 5
+    versionName = "1.0.1-host"
 
     externalNativeBuild {
       cmake {
